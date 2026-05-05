@@ -53,6 +53,26 @@
     .sap-sync-card { background: #0f1419; border: 1px solid #2d3a4d; border-radius: 8px; padding: 1rem; }
     .sap-sync-card h3 { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
     .sap-sync-card .filters { margin-bottom: 0; }
+    .pagination { margin-top: 1rem; }
+    .pagination-meta { margin: 0 0 0.75rem; font-size: 0.8125rem; color: var(--muted); }
+    .pagination-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+    .pagination-actions a {
+      color: var(--accent); text-decoration: none; padding: 0.35rem 0.6rem; border-radius: 6px;
+      border: 1px solid #2d3a4d; font-size: 0.8125rem;
+    }
+    .pagination-actions a:hover { background: rgba(61, 139, 253, 0.12); }
+    .pagination-current {
+      padding: 0.35rem 0.6rem; border-radius: 6px; background: rgba(61, 139, 253, 0.2);
+      color: var(--accent); font-weight: 600; font-size: 0.8125rem; border: 1px solid rgba(61, 139, 253, 0.35);
+    }
+    .pagination-disabled { color: var(--muted); font-size: 0.8125rem; padding: 0.35rem 0.5rem; opacity: 0.65; }
+    .pagination-ellipsis { color: var(--muted); padding: 0 0.25rem; font-size: 0.8125rem; }
+    .btn-table-conversys {
+      padding: 0.35rem 0.65rem; border-radius: 6px; border: none; background: #238636; color: #fff;
+      font-size: 0.75rem; font-weight: 600; cursor: pointer;
+    }
+    .btn-table-conversys:hover { filter: brightness(1.08); }
+    .btn-table-conversys:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
   </style>
 </head>
 <body>
@@ -94,6 +114,9 @@
       {% if company_filter and departments_count is not None %}
       <div class="stat"><span>Dep. SAP (tenant)</span><strong>{{ departments_count }}</strong></div>
       <div class="stat"><span>Usuários SAP (tenant)</span><strong>{{ users_sap_count }}</strong></div>
+      {% endif %}
+      {% if company_filter and purchase_imports_count is not None %}
+      <div class="stat"><span>NF compra importadas</span><strong>{{ purchase_imports_count }}</strong></div>
       {% endif %}
     </div>
 
@@ -163,8 +186,160 @@
           </p>
           {% endif %}
         </div>
+        <div class="sap-sync-card">
+          <h3>Notas de compra (Purchase Invoices)</h3>
+          <p class="small" style="margin-top:0">
+            <strong>GET</strong> <code>PurchaseInvoices</code> (OData) — metadados no banco <span class="mono">default</span>
+            (<span class="mono">purchase_invoice_imports</span>); payload gravado em JSON em
+            <span class="mono">MEDIA_ROOT/sap_purchase_invoices/&lt;company_id&gt;/&lt;DocEntry&gt;.json</span>.
+          </p>
+          <form class="filters" method="post" action="{% url 'integration-sync-purchase-invoices' %}">
+            {% csrf_token %}
+            <div>
+              <label for="pi_company_id">company_id</label>
+              <input type="text" id="pi_company_id" name="company_id" value="{{ company_filter }}" placeholder="ex.: EMPRESA-01" required autocomplete="off">
+            </div>
+            <div>
+              <label for="pi_max">máx. registros (API)</label>
+              <input type="number" id="pi_max" name="max_records" value="100" min="1" max="2000" style="min-width:100px;">
+            </div>
+            <button type="submit">Importar do SAP</button>
+          </form>
+          {% if company_filter and purchase_imports_count is not None %}
+          <p class="small" style="margin-top:0.75rem;margin-bottom:0;">
+            <strong>{{ purchase_imports_count }}</strong> documento(s) —
+            <a href="/admin/integrations/purchaseinvoiceimport/?company_id__exact={{ company_filter|urlencode }}">Admin</a>
+          </p>
+          {% endif %}
+        </div>
       </div>
     </section>
+
+    {% if company_filter and purchase_imports is not None %}
+    <section>
+      <h2>Notas de compra importadas (20 por página)</h2>
+      <p class="small" style="margin-top:0">
+        Abrir JSON: mesmo <span class="mono">company_id</span> do filtro (segurança leve, como o restante do painel).
+        Parâmetro de página: <span class="mono">pi_page</span>.
+        {% if conversys_nf_entrada_enabled %}
+        <strong>Conversys:</strong> botão <strong>Integrar</strong> grava (UPSERT) no PostgreSQL do Conversys
+        (<span class="mono">CONVERSYS_POSTGRES_*</span>) na tabela <span class="mono">CONVERSYS_NF_ENTRADA_TABLE</span>;
+        PK no destino: <span class="mono">id</span>; documento SAP: <span class="mono">DocEntry</span>. Busca a linha por <span class="mono">doc_entry</span> (+ tenant se a coluna existir), depois <span class="mono">UPDATE</span> por <span class="mono">id</span> ou <span class="mono">INSERT</span>. Colunas adicionais vêm do JSON (OData escalares, ex.: <span class="mono">CardCode</span>…).
+        {% else %}
+        <strong>Conversys:</strong> o botão <strong>Integrar</strong> habilita com banco <span class="mono">conversys</span> + nome da tabela de destino.
+        Use o <span class="mono">.env</span> em <span class="mono">sap_integration_service/</span> e <strong>reinicie</strong> o Django após alterar.
+        <ul class="small" style="margin:0.5rem 0 0 1.1rem;line-height:1.6;">
+          {% if not conversys_nf_entrada_env.conversys_db %}<li><span class="mono">CONVERSYS_POSTGRES_DB</span> — ausente (sem isso o alias <span class="mono">conversys</span> não existe)</li>{% endif %}
+          {% if not conversys_nf_entrada_env.target_table %}<li><span class="mono">CONVERSYS_NF_ENTRADA_TABLE</span> — ausente ou nome inválido (ex.: <span class="mono">sap_nf_entrada</span>). Opcional: <span class="mono">CONVERSYS_NF_ENTRADA_TABLE_SCHEMA</span></li>{% endif %}
+        </ul>
+        {% endif %}
+      </p>
+      {% if purchase_imports.paginator.count %}
+      <p class="pagination-meta">
+        Página {{ purchase_imports.number }} de {{ purchase_imports.paginator.num_pages }}
+        — {{ purchase_imports.paginator.count }} documento{{ purchase_imports.paginator.count|pluralize:"s" }}
+      </p>
+      {% endif %}
+      {% if purchase_imports.has_other_pages %}
+      <nav class="pagination" aria-label="Páginas das notas de compra">
+        <div class="pagination-actions">
+          {% if purchase_imports.has_previous %}
+            <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ purchase_imports.previous_page_number }}">← Anterior</a>
+          {% else %}
+            <span class="pagination-disabled">← Anterior</span>
+          {% endif %}
+          {% if purchase_imports.paginator.num_pages <= 25 %}
+            {% for num in purchase_imports.paginator.page_range %}
+              {% if num == purchase_imports.number %}
+                <span class="pagination-current">{{ num }}</span>
+              {% else %}
+                <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ num }}">{{ num }}</a>
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {% if purchase_imports.has_next %}
+            <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ purchase_imports.next_page_number }}">Próxima →</a>
+          {% else %}
+            <span class="pagination-disabled">Próxima →</span>
+          {% endif %}
+        </div>
+      </nav>
+      {% endif %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>DocEntry</th>
+              <th>DocNum</th>
+              <th>CardCode</th>
+              <th>DocDate</th>
+              <th>DocTotal</th>
+              <th>Sincronizado</th>
+              <th>JSON</th>
+              <th>Conversys</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for pi in purchase_imports %}
+            <tr>
+              <td class="mono">{{ pi.doc_entry }}</td>
+              <td>{{ pi.doc_num|default:"—" }}</td>
+              <td class="mono">{{ pi.card_code|default:"—" }}</td>
+              <td class="small">{{ pi.doc_date|default:"—" }}</td>
+              <td>{{ pi.doc_total|default:"—" }}</td>
+              <td class="small">{{ pi.synced_at|date:"d/m/Y H:i:s" }}</td>
+              <td>
+                <a href="{% url 'integration-purchase-invoice-json' pi.pk %}?company_id={{ company_filter|urlencode }}" target="_blank" rel="noopener">Ver JSON</a>
+              </td>
+              <td>
+                <form method="post" action="{% url 'integration-purchase-invoice-conversys' pi.pk %}" style="margin:0;">
+                  {% csrf_token %}
+                  <input type="hidden" name="company_id" value="{{ company_filter }}">
+                  {% if request.GET.pi_page %}<input type="hidden" name="pi_page" value="{{ request.GET.pi_page }}">{% endif %}
+                  <button
+                    type="submit"
+                    class="btn-table-conversys"
+                    {% if not conversys_nf_entrada_enabled %}disabled title="Configure CONVERSYS_POSTGRES_DB e CONVERSYS_NF_ENTRADA_TABLE no .env (veja comentário em core/settings.py)"{% endif %}
+                  >Integrar</button>
+                </form>
+                {% if pi.conversys_synced_at %}
+                <span class="small" style="display:block;margin-top:0.35rem;color:var(--ok);">OK {{ pi.conversys_synced_at|date:"d/m H:i" }}</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="8" class="small">Nenhuma importação ainda — use «Importar do SAP» acima.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if purchase_imports.has_other_pages %}
+      <nav class="pagination" aria-label="Páginas das notas de compra (rodapé)">
+        <div class="pagination-actions" style="margin-top:0.75rem;">
+          {% if purchase_imports.has_previous %}
+            <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ purchase_imports.previous_page_number }}">← Anterior</a>
+          {% else %}
+            <span class="pagination-disabled">← Anterior</span>
+          {% endif %}
+          {% if purchase_imports.paginator.num_pages <= 25 %}
+            {% for num in purchase_imports.paginator.page_range %}
+              {% if num == purchase_imports.number %}
+                <span class="pagination-current">{{ num }}</span>
+              {% else %}
+                <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ num }}">{{ num }}</a>
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {% if purchase_imports.has_next %}
+            <a href="?company_id={{ company_filter|urlencode }}&pi_page={{ purchase_imports.next_page_number }}">Próxima →</a>
+          {% else %}
+            <span class="pagination-disabled">Próxima →</span>
+          {% endif %}
+        </div>
+      </nav>
+      {% endif %}
+    </section>
+    {% endif %}
 
     <section>
       <h2>Logs de integração (últimos 100)</h2>

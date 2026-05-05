@@ -4,6 +4,7 @@ Django settings for SAP Integration microservice.
 import os
 from pathlib import Path
 
+from celery.schedules import schedule as _celery_beat_schedule
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -17,6 +18,24 @@ ALLOWED_HOSTS = [
     for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
     if h.strip()
 ]
+
+# Origens para validação de CSRF (Origin / Referer). Em DEBUG, preenche portas comuns do runserver
+# se o .env não definir nada — evita 403 em POST (fetch ou formulário) em http://127.0.0.1:8001 etc.
+_csrf_trusted_raw = os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").strip()
+CSRF_TRUSTED_ORIGINS = [x.strip() for x in _csrf_trusted_raw.split(",") if x.strip()]
+if DEBUG and not CSRF_TRUSTED_ORIGINS:
+    _dev_hosts = [
+        h
+        for h in ALLOWED_HOSTS
+        if h and h not in ("*", ".") and not h.startswith(".")
+    ]
+    _dev_ports = ("8000", "8001", "8080")
+    for host in _dev_hosts:
+        for port in _dev_ports:
+            CSRF_TRUSTED_ORIGINS.extend(
+                (f"http://{host}:{port}", f"https://{host}:{port}")
+            )
+        CSRF_TRUSTED_ORIGINS.extend((f"http://{host}", f"https://{host}"))
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -66,6 +85,9 @@ TEMPLATES = [
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
 
 LOGIN_REDIRECT_URL = "/admin/"
 
@@ -164,6 +186,25 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
+# Purchase Invoices: duas tarefas separadas no Beat (busca SAP vs gravação Conversys).
+# Ative com PURCHASE_INVOICE_PERIODIC_SYNC_ENABLED=true e rode ``celery -A core beat`` + worker.
+# DocEntries com conversys_synced_at não são reimportados no ciclo SAP (filtro OData + cliente).
+_pi_periodic = os.environ.get("PURCHASE_INVOICE_PERIODIC_SYNC_ENABLED", "").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+_pi_interval = max(15.0, float(os.environ.get("PURCHASE_INVOICE_PERIODIC_INTERVAL_SECONDS", "60")))
+if _pi_periodic:
+    CELERY_BEAT_SCHEDULE["purchase-invoices-fetch-sap"] = {
+        "task": "integrations.purchase_invoices_fetch_sap",
+        "schedule": _celery_beat_schedule(_pi_interval),
+    }
+    CELERY_BEAT_SCHEDULE["purchase-invoices-push-conversys"] = {
+        "task": "integrations.purchase_invoices_push_conversys",
+        "schedule": _celery_beat_schedule(_pi_interval),
+    }
+
 # Cache: LocMem default; set REDIS_CACHE_URL for multi-worker rate limiting + dedup visibility
 _redis_cache = os.environ.get("REDIS_CACHE_URL", "").strip()
 if _redis_cache.startswith("redis://"):
@@ -253,6 +294,14 @@ CONVERSYS_HELPDESK_CHAMADOS_PATH = os.environ.get(
     "CONVERSYS_HELPDESK_CHAMADOS_PATH", "api/helpdesk/chamados"
 ).strip()
 CONVERSYS_API_TIMEOUT_SECONDS = float(os.environ.get("CONVERSYS_API_TIMEOUT_SECONDS", "30"))
+# NF entrada (SAP) → PostgreSQL ``conversys`` (OData escalares × ``pg_attribute``).
+# Gravação: PK ``id``; localiza linha por DocEntry (+ tenant se CONVERSYS_NF_ENTRADA_TENANT_COLUMN existir na tabela); UPDATE por id ou INSERT.
+CONVERSYS_NF_ENTRADA_TABLE = os.environ.get("CONVERSYS_NF_ENTRADA_TABLE", "").strip()
+CONVERSYS_NF_ENTRADA_TABLE_SCHEMA = os.environ.get("CONVERSYS_NF_ENTRADA_TABLE_SCHEMA", "").strip()
+CONVERSYS_NF_ENTRADA_TENANT_COLUMN = os.environ.get(
+    "CONVERSYS_NF_ENTRADA_TENANT_COLUMN", "company_id"
+).strip()
+CONVERSYS_NF_ENTRADA_DOC_ENTRY_COLUMN = os.environ.get("CONVERSYS_NF_ENTRADA_DOC_ENTRY_COLUMN", "DocEntry").strip()
 # Tabela Django padrão do model helpdesk.Chamado
 CONVERSYS_CHAMADOS_TABLE = os.environ.get("CONVERSYS_CHAMADOS_TABLE", "helpdesk_chamado").strip()
 CONVERSYS_CHAMADO_HISTORICO_TABLE = os.environ.get(

@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from integrations.forms import SapClientCredentialAdminForm
-from integrations.models import SapClientCredential
+from integrations.models import PurchaseInvoiceImport, SapClientCredential
 
 
 @admin.register(SapClientCredential)
@@ -52,3 +52,20 @@ class SapClientCredentialAdmin(admin.ModelAdmin):
         if not obj or not obj.pk or not (obj.password_encrypted or "").strip():
             return "—"
         return "•••••••• (criptografada)"
+
+
+@admin.register(PurchaseInvoiceImport)
+class PurchaseInvoiceImportAdmin(admin.ModelAdmin):
+    list_display = (
+        "company_id",
+        "doc_entry",
+        "doc_num",
+        "card_code",
+        "doc_date",
+        "doc_total",
+        "synced_at",
+        "conversys_synced_at",
+    )
+    list_filter = ("company_id",)
+    search_fields = ("company_id", "card_code", "json_relative_path")
+    readonly_fields = ("json_relative_path", "synced_at", "conversys_synced_at")

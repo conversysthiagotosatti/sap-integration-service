@@ -3,20 +3,29 @@ from __future__ import annotations
 import logging
 import time
 from datetime import timedelta
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
+from django.core.paginator import InvalidPage, Paginator
 from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.generic import TemplateView
 
 from historico_sap.models import DepartamentoSap, UsuarioSap
 from integrations.departments_sync import sync_departments
+from integrations.models import PurchaseInvoiceImport
+from integrations.purchase_invoice_conversys import (
+    conversys_nf_entrada_env_flags,
+    conversys_nf_entrada_integration_ready,
+    push_purchase_invoice_nf_entrada,
+)
+from integrations.purchase_invoices_sync import sync_purchase_invoices
 from integrations.users_conversys_sync import sync_usuario_sap_to_conversys_users
 from integrations.users_sync import sync_users
 from logs.models import SapIntegrationLog
@@ -27,7 +36,10 @@ from softdesk_sync.sync_dashboard import load_sync_table_chamados
 
 logger = logging.getLogger(__name__)
 
+PURCHASE_IMPORTS_PER_PAGE = 20
 
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class IntegrationDashboardView(TemplateView):
     """Acompanhamento de logs e fila — acesso público (sem login)."""
 
@@ -61,6 +73,26 @@ class IntegrationDashboardView(TemplateView):
         else:
             ctx["departments_count"] = None
             ctx["users_sap_count"] = None
+
+        if company:
+            pi_qs = PurchaseInvoiceImport.objects.filter(company_id=company).order_by("-synced_at", "-doc_entry")
+            ctx["purchase_imports_count"] = pi_qs.count()
+            paginator = Paginator(pi_qs, PURCHASE_IMPORTS_PER_PAGE)
+            raw_page = (self.request.GET.get("pi_page") or "1").strip()
+            try:
+                page_num = max(1, int(raw_page))
+            except ValueError:
+                page_num = 1
+            try:
+                ctx["purchase_imports"] = paginator.page(page_num)
+            except InvalidPage:
+                ctx["purchase_imports"] = paginator.page(paginator.num_pages or 1)
+        else:
+            ctx["purchase_imports"] = None
+            ctx["purchase_imports_count"] = None
+
+        ctx["conversys_nf_entrada_enabled"] = conversys_nf_entrada_integration_ready()
+        ctx["conversys_nf_entrada_env"] = conversys_nf_entrada_env_flags()
         return ctx
 
 
@@ -162,6 +194,97 @@ class IntegrationUsersConversysLinkView(View):
         return redirect(f"{reverse('integration-dashboard')}?company_id={company}")
 
 
+@method_decorator(csrf_protect, name="dispatch")
+class IntegrationPurchaseInvoicesSyncView(View):
+    """POST: GET ``PurchaseInvoices`` no Service Layer, grava JSON em MEDIA_ROOT e metadados no default DB."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        company = (request.POST.get("company_id") or "").strip()
+        if not company:
+            messages.error(request, "Informe o company_id (mesmo do JWT / credencial SAP).")
+            return redirect(reverse("integration-dashboard"))
+
+        raw_max = (request.POST.get("max_records") or "100").strip()
+        try:
+            max_records = max(1, min(int(raw_max), 2000))
+        except ValueError:
+            max_records = 100
+
+        try:
+            result = sync_purchase_invoices(company, max_records=max_records)
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("purchase_invoices_sync failed company_id=%s", company)
+            messages.error(request, f"Falha na importação de notas de compra: {exc}")
+        else:
+            msg = (
+                f"Purchase Invoices importados para «{result['company_id']}»: "
+                f"{result['inserted']} novo(s), {result['updated']} atualizado(s), "
+                f"{result['skipped']} ignorado(s); {result['fetched']} registro(s) obtidos na API."
+            )
+            if result.get("errors_sample"):
+                msg += f" Avisos: {result['errors_sample'][:3]}"
+            messages.success(request, msg)
+
+        return redirect(f"{reverse('integration-dashboard')}?company_id={company}")
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class IntegratePurchaseInvoiceConversysView(View):
+    """POST: envia uma NF de entrada importada para a API do backend Conversys (ambiente-conversys)."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
+        company = (request.POST.get("company_id") or "").strip()
+        if not company:
+            messages.error(request, "company_id é obrigatório.")
+            return redirect(reverse("integration-dashboard"))
+
+        row = get_object_or_404(PurchaseInvoiceImport, pk=pk, company_id=company)
+        result = push_purchase_invoice_nf_entrada(row, client_company_id=company)
+        if result["ok"]:
+            PurchaseInvoiceImport.objects.filter(pk=row.pk).update(conversys_synced_at=timezone.now())
+            messages.success(request, result["detail"])
+        else:
+            messages.error(request, result["detail"])
+
+        params: dict[str, str] = {"company_id": company}
+        pi_page = (request.POST.get("pi_page") or "").strip()
+        if pi_page.isdigit() and int(pi_page) > 0:
+            params["pi_page"] = str(int(pi_page))
+        return redirect(f"{reverse('integration-dashboard')}?{urlencode(params)}")
+
+
+class PurchaseInvoiceJsonView(View):
+    """GET: corpo JSON salvo na importação (exige ``company_id`` na query, igual ao painel)."""
+
+    http_method_names = ["get"]
+
+    def get(self, request: HttpRequest, pk: int) -> HttpResponse:
+        company = (request.GET.get("company_id") or "").strip()
+        if not company:
+            return HttpResponse(
+                "Parâmetro company_id é obrigatório.",
+                status=400,
+                content_type="text/plain; charset=utf-8",
+            )
+        row = get_object_or_404(PurchaseInvoiceImport, pk=pk, company_id=company)
+        path = row.absolute_json_path()
+        if not path.is_file():
+            return HttpResponse(
+                "Arquivo JSON não encontrado no disco.",
+                status=404,
+                content_type="text/plain; charset=utf-8",
+            )
+        body = path.read_bytes()
+        return HttpResponse(body, content_type="application/json; charset=utf-8")
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class SoftdeskSyncDashboardView(TemplateView):
     """Chamados com código helpdesk + abertos; botão chama API RetornaDossie."""
 
@@ -195,6 +318,7 @@ class SoftdeskChamadosJsonView(View):
         return JsonResponse(_chamados_json_payload(), json_dumps_params={"ensure_ascii": False})
 
 
+@method_decorator(csrf_protect, name="dispatch")
 class SoftdeskSyncCycleView(View):
     """
     POST — para cada linha da tabela: RetornaDossie + ``sync_chamado_from_dossie``;

@@ -19,6 +19,21 @@ urlpatterns = [
         views.IntegrationUsersConversysLinkView.as_view(),
         name="integration-sync-users-conversys",
     ),
+    path(
+        "sync-purchase-invoices/",
+        views.IntegrationPurchaseInvoicesSyncView.as_view(),
+        name="integration-sync-purchase-invoices",
+    ),
+    path(
+        "purchase-invoices/json/<int:pk>/",
+        views.PurchaseInvoiceJsonView.as_view(),
+        name="integration-purchase-invoice-json",
+    ),
+    path(
+        "purchase-invoices/integrate-conversys/<int:pk>/",
+        views.IntegratePurchaseInvoiceConversysView.as_view(),
+        name="integration-purchase-invoice-conversys",
+    ),
     path("softdesk/", views.SoftdeskSyncDashboardView.as_view(), name="softdesk-sync-dashboard"),
     path("softdesk/dossie/", views.SoftdeskDossieFetchView.as_view(), name="softdesk-dossie-fetch"),
     path("softdesk/api/chamados/", views.SoftdeskChamadosJsonView.as_view(), name="softdesk-api-chamados"),
