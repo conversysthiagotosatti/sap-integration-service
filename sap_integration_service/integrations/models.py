@@ -89,3 +89,51 @@ class PurchaseInvoiceImport(models.Model):
 
     def absolute_json_path(self) -> Path:
         return Path(settings.MEDIA_ROOT) / self.json_relative_path
+
+
+class SoftdeskUsuarioImport(models.Model):
+    """
+    Registros retornados pela API de usuários Softdesk (campos principais + payload opcional).
+    Escopo por ``softdesk_cliente_codigo`` (query ``cliente``) e ``codigo`` do usuário na Softdesk.
+    """
+
+    softdesk_cliente_codigo = models.CharField(
+        max_length=32,
+        db_index=True,
+        help_text="Código do cliente no Softdesk (parâmetro cliente na API).",
+    )
+    codigo = models.BigIntegerField(
+        db_index=True,
+        help_text="Identificador do usuário na Softdesk (campo codigo no JSON).",
+    )
+    nome = models.CharField(max_length=512, blank=True)
+    login = models.CharField(max_length=256, blank=True)
+    data_expiracao = models.CharField(
+        max_length=128,
+        blank=True,
+        help_text="Valor bruto retornado pela API (ex.: string vazia ou data).",
+    )
+    status = models.IntegerField(null=True, blank=True)
+    email = models.CharField(max_length=320, blank=True, db_index=True)
+    payload_json = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="Objeto completo do usuário na resposta da API (nested cliente, filial, etc.).",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "softdesk_usuario_imports"
+        verbose_name = "Usuário Softdesk (importação)"
+        verbose_name_plural = "Usuários Softdesk (importações)"
+        ordering = ("softdesk_cliente_codigo", "codigo")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("softdesk_cliente_codigo", "codigo"),
+                name="uniq_softdesk_usuario_import_cliente_codigo",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.softdesk_cliente_codigo}/{self.codigo} {self.nome or self.login or self.email}"

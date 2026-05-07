@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import timedelta
@@ -9,7 +10,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.paginator import InvalidPage, Paginator
 from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -26,10 +27,21 @@ from integrations.purchase_invoice_conversys import (
     push_purchase_invoice_nf_entrada,
 )
 from integrations.purchase_invoices_sync import sync_purchase_invoices
+from integrations.softdesk_users_sync import (
+    fetch_softdesk_usuario_import_preview,
+    fetch_user_profiles_table_preview,
+    match_softdesk_import_emails_to_conversys_users,
+    match_softdesk_payload_emails_to_conversys_users,
+    persist_softdesk_usuario_api_payload,
+    sync_softdesk_import_to_userprofile_via_email_assoc,
+    sync_softdesk_users_to_userprofile,
+    sync_softdesk_users_to_userprofile_by_email,
+)
 from integrations.users_conversys_sync import sync_usuario_sap_to_conversys_users
 from integrations.users_sync import sync_users
 from logs.models import SapIntegrationLog
 from sap_queue.models import SapQueue
+from softdesk_sync.client import SoftdeskAPIClient
 from softdesk_sync.dossie import fetch_dossie
 from softdesk_sync.dossie_sync import sync_chamado_from_dossie
 from softdesk_sync.sync_dashboard import load_sync_table_chamados
@@ -195,6 +207,188 @@ class IntegrationUsersConversysLinkView(View):
 
 
 @method_decorator(csrf_protect, name="dispatch")
+class IntegrationSoftdeskUsersLinkView(View):
+    """POST: API de usuários Softdesk → ``userprofiles.codigo_usuario_softdesk`` (Conversys)."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        company = (request.POST.get("company_id") or "").strip()
+        if not company:
+            messages.error(request, "Informe o company_id.")
+            return redirect(reverse("integration-dashboard"))
+
+        try:
+            result = sync_softdesk_users_to_userprofile(company_id=company)
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("softdesk_users_sync failed company_id=%s", company)
+            messages.error(request, f"Falha ao vincular usuários Softdesk no UserProfile: {exc}")
+        else:
+            msg = (
+                f"UserProfile Softdesk ID: {result['updated']} atualizado(s), "
+                f"{result['unchanged']} sem mudança, {result['not_found']} sem correspondência, "
+                f"{result['skipped']} ignorado(s); API retornou {result['total_api']} registro(s)."
+            )
+            if result.get("errors_sample"):
+                msg += f" Detalhes: {result['errors_sample'][:2]}"
+            messages.success(request, msg)
+
+        return redirect(f"{reverse('integration-dashboard')}?company_id={company}")
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class SoftdeskUsersValidationView(TemplateView):
+    """Página dedicada para consumir a API de usuários e exibir o JSON bruto."""
+
+    template_name = "monitoring/softdesk_users_validation.html"
+    api_url = "https://conversys.soft4.com.br/api/api.php/usuario/"
+
+    def _render(
+        self,
+        request: HttpRequest,
+        *,
+        json_output: str,
+        error_detail: str = "",
+        cliente_codigo: str = "",
+        integration_output: str = "",
+        email_user_rows: list | None = None,
+        email_user_lookup_error: str = "",
+        email_users_table_qualified: str = "",
+        extracted_emails: list | None = None,
+        softdesk_usuario_import_stats: dict | None = None,
+        softdesk_import_preview: dict[str, object] | None = None,
+        import_profile_sync_output: str = "",
+    ) -> HttpResponse:
+        if email_user_rows is None:
+            email_user_rows = []
+        if extracted_emails is None:
+            extracted_emails = []
+        profile_frame = fetch_user_profiles_table_preview()
+        ctx: dict = {
+            "api_url": self.api_url,
+            "json_output": json_output,
+            "error_detail": error_detail,
+            "cliente_codigo": cliente_codigo,
+            "integration_output": integration_output,
+            "email_user_rows": email_user_rows,
+            "email_user_lookup_error": email_user_lookup_error,
+            "email_users_table_qualified": email_users_table_qualified,
+            "extracted_emails": extracted_emails,
+            "softdesk_import_columns": [],
+            "softdesk_import_rows": [],
+            "softdesk_import_total": 0,
+            "softdesk_import_limit": 0,
+            "softdesk_import_error": "",
+            "import_email_user_rows": [],
+            "import_email_user_lookup_error": "",
+            "import_email_users_table_qualified": "",
+            "import_profile_sync_output": import_profile_sync_output,
+            **profile_frame,
+        }
+        if softdesk_usuario_import_stats is not None:
+            ctx["softdesk_usuario_import_stats"] = softdesk_usuario_import_stats
+        if softdesk_import_preview:
+            ctx.update(softdesk_import_preview)
+        ck = (cliente_codigo or "").strip()
+        if ck:
+            imp_em = match_softdesk_import_emails_to_conversys_users(ck)
+            ctx["import_email_user_rows"] = imp_em["import_email_user_rows"]
+            ctx["import_email_user_lookup_error"] = imp_em["import_email_user_lookup_error"]
+            ctx["import_email_users_table_qualified"] = imp_em["import_email_users_table_qualified"]
+        return render(request, self.template_name, ctx)
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        cliente_codigo = (request.GET.get("cliente") or "").strip()
+        return self._render(
+            request,
+            json_output="",
+            cliente_codigo=cliente_codigo,
+        )
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        client = SoftdeskAPIClient()
+        cliente_codigo = (request.POST.get("cliente_codigo") or "").strip()
+        action = (request.POST.get("action") or "fetch_json").strip()
+        if not cliente_codigo:
+            return self._render(
+                request,
+                json_output="",
+                error_detail="Informe o código do cliente (parâmetro cliente).",
+                cliente_codigo=cliente_codigo,
+            )
+
+        if action == "integrate_conversys":
+            try:
+                result = sync_softdesk_users_to_userprofile_by_email(
+                    softdesk_client_code=cliente_codigo,
+                )
+                integration_output = json.dumps(result, ensure_ascii=False, indent=2)
+                return self._render(
+                    request,
+                    json_output="",
+                    cliente_codigo=cliente_codigo,
+                    integration_output=integration_output,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("softdesk_users_validation.integrate_conversys_failed")
+                return self._render(
+                    request,
+                    json_output="",
+                    error_detail=str(exc),
+                    cliente_codigo=cliente_codigo,
+                )
+
+        if action == "sync_import_to_userprofile":
+            try:
+                result = sync_softdesk_import_to_userprofile_via_email_assoc(
+                    softdesk_client_code=cliente_codigo,
+                )
+                sync_json = json.dumps(result, ensure_ascii=False, indent=2)
+                return self._render(
+                    request,
+                    json_output="",
+                    cliente_codigo=cliente_codigo,
+                    import_profile_sync_output=sync_json,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("softdesk_users_validation.sync_import_to_userprofile_failed")
+                return self._render(
+                    request,
+                    json_output="",
+                    error_detail=str(exc),
+                    cliente_codigo=cliente_codigo,
+                )
+
+        try:
+            data = client.request_json("GET", "api/api.php/usuario/", params={"cliente": cliente_codigo})
+            json_output = json.dumps(data, ensure_ascii=False, indent=2)
+            import_stats = persist_softdesk_usuario_api_payload(cliente_codigo, data)
+            import_preview = fetch_softdesk_usuario_import_preview(cliente_codigo)
+            email_lookup = match_softdesk_payload_emails_to_conversys_users(data)
+            return self._render(
+                request,
+                json_output=json_output,
+                cliente_codigo=cliente_codigo,
+                email_user_rows=email_lookup["email_user_rows"],
+                email_user_lookup_error=email_lookup["email_user_lookup_error"],
+                email_users_table_qualified=email_lookup["users_table_qualified"],
+                extracted_emails=email_lookup["extracted_emails"],
+                softdesk_usuario_import_stats=import_stats,
+                softdesk_import_preview=import_preview,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("softdesk_users_validation.fetch_failed")
+            return self._render(
+                request,
+                json_output="",
+                error_detail=str(exc),
+                cliente_codigo=cliente_codigo,
+            )
+
+
+@method_decorator(csrf_protect, name="dispatch")
 class IntegrationPurchaseInvoicesSyncView(View):
     """POST: GET ``PurchaseInvoices`` no Service Layer, grava JSON em MEDIA_ROOT e metadados no default DB."""
 
@@ -295,6 +489,7 @@ class SoftdeskSyncDashboardView(TemplateView):
         rows, err = load_sync_table_chamados()
         ctx["chamados"] = rows
         ctx["load_error"] = err
+        ctx["softdesk_company_id"] = (self.request.GET.get("company_id") or "").strip()
         ctx["softdesk_auto_interval_sec"] = max(
             15, int(getattr(settings, "SOFTDESK_SYNC_UI_AUTO_INTERVAL_SECONDS", "60"))
         )
@@ -307,6 +502,17 @@ class SoftdeskSyncDashboardView(TemplateView):
 def _chamados_json_payload() -> dict[str, object]:
     rows, err = load_sync_table_chamados()
     return {"ok": True, "chamados": rows, "load_error": err}
+
+
+def _request_json_payload(request: HttpRequest) -> dict[str, object]:
+    raw = (request.body or b"").strip()
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 class SoftdeskChamadosJsonView(View):
@@ -330,6 +536,8 @@ class SoftdeskSyncCycleView(View):
     def post(self, request: HttpRequest) -> HttpResponse:
         batch_max = max(1, min(int(getattr(settings, "SOFTDESK_SYNC_UI_BATCH_MAX", "200")), 2000))
         delay_ms = max(0, int(getattr(settings, "SOFTDESK_SYNC_UI_INTER_DOSSIE_DELAY_MS", "0")))
+        payload = _request_json_payload(request)
+        company_id = (str(payload.get("company_id") or "").strip() or None)
 
         rows, load_err = load_sync_table_chamados()
         if load_err:
@@ -375,6 +583,27 @@ class SoftdeskSyncCycleView(View):
             if delay_ms > 0:
                 time.sleep(delay_ms / 1000.0)
 
+        users_sync: dict[str, object]
+        try:
+            users_result = sync_softdesk_users_to_userprofile(company_id=company_id)
+            users_sync = {
+                "ok": True,
+                "company_id": users_result.get("company_id") or (company_id or ""),
+                "total_api": users_result.get("total_api", 0),
+                "updated": users_result.get("updated", 0),
+                "unchanged": users_result.get("unchanged", 0),
+                "not_found": users_result.get("not_found", 0),
+                "skipped": users_result.get("skipped", 0),
+                "errors_sample": users_result.get("errors_sample", []),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("softdesk.sync_cycle.users_sync_failed")
+            users_sync = {
+                "ok": False,
+                "company_id": company_id or "",
+                "detail": str(exc)[:500],
+            }
+
         rows_after, err_after = load_sync_table_chamados()
         return JsonResponse(
             {
@@ -387,6 +616,7 @@ class SoftdeskSyncCycleView(View):
                     "processadas": len(results),
                     "ok_count": ok_count,
                     "error_count": err_count,
+                    "users_sync": users_sync,
                     "finished_at": timezone.now().isoformat(),
                     "results": results,
                 },

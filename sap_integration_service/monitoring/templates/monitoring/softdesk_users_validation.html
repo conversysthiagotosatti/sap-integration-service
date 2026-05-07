@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Validação usuários Softdesk</title>
+  <style>
+    :root { --bg: #0f1419; --card: #1a2332; --text: #e7ecf3; --muted: #8b9cb3; --accent: #3d8bfd; --err: #f85149; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, Segoe UI, Roboto, sans-serif; margin: 0; background: var(--bg); color: var(--text); line-height: 1.45; }
+    header { padding: 1.25rem 1.5rem; border-bottom: 1px solid #2d3a4d; display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; justify-content: space-between; }
+    h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+    nav a { color: var(--accent); text-decoration: none; margin-right: 1rem; }
+    nav a:hover { text-decoration: underline; }
+    .user { color: var(--muted); font-size: 0.875rem; }
+    main { padding: 1.25rem 1.5rem 2rem; max-width: 1200px; margin: 0 auto; }
+    .panel { background: var(--card); border: 1px solid #2d3a4d; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    .run-form { margin: 0; display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+    .run-field label { display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 0.25rem; }
+    .run-field input { padding: 0.55rem 0.75rem; border-radius: 6px; border: 1px solid #2d3a4d; background: #0f1419; color: var(--text); min-width: 220px; }
+    .run-btn { padding: 0.55rem 1rem; border-radius: 6px; border: none; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
+    .run-btn:hover { filter: brightness(1.08); }
+    .run-btn.secondary { background: #238636; }
+    .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; }
+    .small { font-size: 0.75rem; color: var(--muted); }
+    .error-box { margin-top: 0.75rem; padding: 0.7rem; border-radius: 6px; border: 1px solid rgba(248, 81, 73, 0.45); background: rgba(248, 81, 73, 0.12); color: #ffd4d1; }
+    pre.json-box { margin: 0; padding: 0.9rem; overflow: auto; background: #0f1419; border-radius: 6px; border: 1px solid #2d3a4d; min-height: 320px; max-height: 70vh; font-size: 0.75rem; }
+    /* Moldura estilo “frame” para a grade PostgreSQL */
+    .table-frame {
+      border: 2px solid #3d4a5c;
+      border-radius: 6px;
+      background: #0f1419;
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,0.35);
+      max-height: 420px;
+      overflow: auto;
+    }
+    .table-frame table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 0.75rem; }
+    .table-frame th, .table-frame td { padding: 0.45rem 0.6rem; border-bottom: 1px solid #2d3a4d; border-right: 1px solid #2d3a4d; white-space: nowrap; text-align: left; vertical-align: top; }
+    .table-frame th { position: sticky; top: 0; background: #1a2332; z-index: 1; color: var(--muted); font-weight: 600; }
+    .table-frame tr:hover td { background: rgba(61, 139, 253, 0.06); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Validação usuários Softdesk</h1>
+    <nav>
+      <a href="{% url 'integration-dashboard' %}">Painel SAP</a>
+      <a href="{% url 'softdesk-sync-dashboard' %}">Sincronização Softdesk</a>
+      <a href="{% url 'softdesk-users-validation' %}">Validação usuários Softdesk</a>
+      <a href="/admin/">Admin Django</a>
+    </nav>
+    <span class="user">
+      {% if request.user.is_authenticated %}{{ request.user.username }}{% else %}visitante{% endif %}
+    </span>
+  </header>
+  <main>
+    <section class="panel">
+      <p class="small" style="margin-top:0;">
+        Endpoint fixo da validação:
+        <span class="mono">{{ api_url }}</span>
+      </p>
+      <form class="run-form" method="post" action="{% url 'softdesk-users-validation' %}">
+        {% csrf_token %}
+        <div class="run-field">
+          <label for="cliente_codigo">Código do cliente no Softdesk (query: <span class="mono">cliente</span>)</label>
+          <input
+            type="text"
+            id="cliente_codigo"
+            name="cliente_codigo"
+            value="{{ cliente_codigo }}"
+            placeholder="ex.: 152"
+            required
+            autocomplete="off"
+          >
+        </div>
+        <button type="submit" name="action" value="fetch_json" class="run-btn">Executar consulta da API</button>
+        <button type="submit" name="action" value="integrate_conversys" class="run-btn secondary">Integração conversys</button>
+        <button type="submit" name="action" value="sync_import_to_userprofile" class="run-btn secondary" title="Import Django + e-mail → auth_user → atualiza user_profiles.id_softdesk">Gravar user_profiles (import + e-mail)</button>
+      </form>
+      {% if error_detail %}
+      <div class="error-box mono">{{ error_detail }}</div>
+      {% endif %}
+      {% if softdesk_usuario_import_stats %}
+      <p class="small" style="margin-top:0.75rem;">
+        Tabela <span class="mono">softdesk_usuario_imports</span>:
+        {{ softdesk_usuario_import_stats.saved }} gravado(s)/atualizado(s),
+        {{ softdesk_usuario_import_stats.skipped }} ignorado(s) sem <span class="mono">codigo</span>,
+        {% if softdesk_usuario_import_stats.errors %}{{ softdesk_usuario_import_stats.errors }} erro(s){% else %}0 erro(s){% endif %}.
+      </p>
+      {% endif %}
+    </section>
+
+    {% if softdesk_usuario_import_stats %}
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">Registros gravados — <span class="mono">softdesk_usuario_imports</span></h2>
+      <p class="small" style="margin-top:0;">
+        Cliente <span class="mono">{{ cliente_codigo }}</span>
+        — {{ softdesk_import_total }} registro(s) neste cliente;
+        exibindo até <span class="mono">{{ softdesk_import_limit }}</span> linhas (ordenado por <span class="mono">codigo</span>).
+      </p>
+      {% if softdesk_import_error %}
+      <div class="error-box mono">{{ softdesk_import_error }}</div>
+      {% elif softdesk_import_rows %}
+      <div class="table-frame" role="region" aria-label="Registros SoftdeskUsuarioImport">
+        <table>
+          <thead>
+            <tr>
+              {% for col in softdesk_import_columns %}
+              <th class="mono">{{ col }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in softdesk_import_rows %}
+            <tr>
+              {% for cell in row %}
+              <td class="mono">{{ cell }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small">Nenhuma linha encontrada para este cliente na tabela (confira se o JSON traz <span class="mono">codigo</span> por usuário).</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if cliente_codigo %}
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">Import Django ↔ <span class="mono">users</span> (historico_clientes)</h2>
+      <p class="small" style="margin-top:0;">
+        E-mails da tabela <span class="mono">softdesk_usuario_imports</span> para o cliente <span class="mono">{{ cliente_codigo }}</span>
+        — cruzamento com <span class="mono">{{ import_email_users_table_qualified|default:"—" }}</span>
+        (alias PostgreSQL <span class="mono">conversys</span>).
+      </p>
+      {% if import_email_user_lookup_error %}
+      <div class="error-box mono">{{ import_email_user_lookup_error }}</div>
+      {% elif import_email_user_rows %}
+      <div class="table-frame" role="region" aria-label="E-mail import Django e id users">
+        <table>
+          <thead>
+            <tr>
+              <th>E-mail (import)</th>
+              <th>id (<span class="mono">users</span>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in import_email_user_rows %}
+            <tr>
+              <td class="mono">{{ row.email }}</td>
+              <td class="mono">{% if row.found %}{{ row.user_id }}{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small">Nenhum e-mail na importação para este cliente — execute a consulta da API para gravar registros ou confira se a coluna <span class="mono">email</span> está preenchida.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">E-mails extraídos (campo <span class="mono">email</span>)</h2>
+      <p class="small" style="margin-top:0;">
+        Valores do campo <span class="mono">email</span> em cada registro de usuário (duplicatas omitidas, mesma ordem do JSON).
+      </p>
+      {% if extracted_emails %}
+      <div class="table-frame" role="region" aria-label="Lista de e-mails extraídos">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>email</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for em in extracted_emails %}
+            <tr>
+              <td class="mono">{{ forloop.counter }}</td>
+              <td class="mono">{{ em }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% elif json_output %}
+      <p class="small">Nenhum e-mail no campo <span class="mono">email</span> (ou aliases em <span class="mono">SOFTDESK_USUARIO_EMAIL_FIELDS</span>) nos registros retornados.</p>
+      {% else %}
+      <p class="small">Execute a consulta da API para ver a lista de e-mails.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">user_profiles (PostgreSQL conversys)</h2>
+      <p class="small" style="margin-top:0;">
+        Tabela <span class="mono">{{ user_profiles_qualified_name|default:"—" }}</span>
+        — até <span class="mono">{{ user_profiles_limit }}</span> linhas (SELECT direto).
+      </p>
+      {% if user_profiles_error %}
+      <div class="error-box mono">{{ user_profiles_error }}</div>
+      {% elif user_profiles_columns %}
+      <div class="table-frame" role="region" aria-label="Dados user_profiles">
+        <table>
+          <thead>
+            <tr>
+              {% for col in user_profiles_columns %}
+              <th class="mono">{{ col }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in user_profiles_rows %}
+            <tr>
+              {% for cell in row %}
+              <td class="mono">{{ cell }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small">Nenhuma coluna retornada.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">E-mails (JSON) ↔ id em users (Conversys)</h2>
+      <p class="small" style="margin-top:0;">
+        Tabela consultada: <span class="mono">{{ email_users_table_qualified|default:"—" }}</span>
+        — e-mails extraídos com <span class="mono">SOFTDESK_USUARIO_EMAIL_FIELDS</span>.
+        O cruzamento usa as colunas definidas em <span class="mono">CONVERSYS_SOFTDESK_API_USERS_MATCH_COLUMNS</span>
+        (existentes na tabela), por exemplo <span class="mono">email</span>, <span class="mono">email_address</span> e <span class="mono">username</span>.
+      </p>
+      {% if email_user_lookup_error %}
+      <div class="error-box mono">{{ email_user_lookup_error }}</div>
+      {% elif email_user_rows %}
+      <div class="table-frame" role="region" aria-label="E-mail e id users">
+        <table>
+          <thead>
+            <tr>
+              <th>E-mail (JSON)</th>
+              <th>id (users)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in email_user_rows %}
+            <tr>
+              <td class="mono">{{ row.email }}</td>
+              <td class="mono">{% if row.found %}{{ row.user_id }}{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% elif json_output %}
+      <p class="small">Nenhum e-mail encontrado nos registros retornados pela API.</p>
+      {% else %}
+      <p class="small">Execute a consulta da API para listar e-mails do JSON e os ids correspondentes em «users».</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">JSON retornado</h2>
+      <pre class="json-box mono">{% if json_output %}{{ json_output }}{% else %}{}{% endif %}</pre>
+    </section>
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">Resultado integração conversys</h2>
+      <pre class="json-box mono">{% if integration_output %}{{ integration_output }}{% else %}{}{% endif %}</pre>
+    </section>
+    <section class="panel">
+      <h2 style="margin:0 0 0.6rem; font-size:1rem; color: var(--muted);">Gravação user_profiles (import + e-mail → auth_user)</h2>
+      <p class="small" style="margin-top:0;">
+        Atualiza <span class="mono">user_profiles</span> no historico_clientes: coluna
+        <span class="mono">id_softdesk</span> ← <span class="mono">codigo</span> da importação;
+        vínculo pelo <span class="mono">id</span> do usuário na tabela de login (coluna
+        <span class="mono">user_id</span> no perfil, ou <span class="mono">CONVERSYS_SOFTDESK_IMPORT_PROFILE_USER_KEY_COLUMN</span>).
+      </p>
+      <pre class="json-box mono">{% if import_profile_sync_output %}{{ import_profile_sync_output }}{% else %}{}{% endif %}</pre>
+    </section>
+  </main>
+</body>
+</html>

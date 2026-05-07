@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from integrations.forms import SapClientCredentialAdminForm
-from integrations.models import PurchaseInvoiceImport, SapClientCredential
+from integrations.models import PurchaseInvoiceImport, SapClientCredential, SoftdeskUsuarioImport
 
 
 @admin.register(SapClientCredential)
@@ -52,6 +52,22 @@ class SapClientCredentialAdmin(admin.ModelAdmin):
         if not obj or not obj.pk or not (obj.password_encrypted or "").strip():
             return "—"
         return "•••••••• (criptografada)"
+
+
+@admin.register(SoftdeskUsuarioImport)
+class SoftdeskUsuarioImportAdmin(admin.ModelAdmin):
+    list_display = (
+        "softdesk_cliente_codigo",
+        "codigo",
+        "nome",
+        "login",
+        "email",
+        "status",
+        "updated_at",
+    )
+    list_filter = ("softdesk_cliente_codigo", "status")
+    search_fields = ("nome", "login", "email", "codigo", "softdesk_cliente_codigo")
+    readonly_fields = ("created_at", "updated_at")
 
 
 @admin.register(PurchaseInvoiceImport)

@@ -328,6 +328,14 @@ CONVERSYS_USER_COL_DEPT_SAP = os.environ.get(
 CONVERSYS_USER_COL_SAP_INTERNAL = os.environ.get(
     "CONVERSYS_USER_COL_SAP_INTERNAL", "codigo_usuario_sap"
 ).strip()
+# UserProfile: ID do usuário no Softdesk (ex.: vindo de ``/api/api.php/usuario``).
+CONVERSYS_USER_COL_SOFTDESK_ID = os.environ.get(
+    "CONVERSYS_USER_COL_SOFTDESK_ID", "codigo_usuario_softdesk"
+).strip()
+# Coluna no UserProfile usada para localizar o registro a partir do JSON da API de usuários do Softdesk.
+CONVERSYS_USER_COL_SOFTDESK_MATCH = os.environ.get(
+    "CONVERSYS_USER_COL_SOFTDESK_MATCH", CONVERSYS_USER_COL_SAP_INTERNAL
+).strip()
 CONVERSYS_USER_PK_COLUMN = os.environ.get("CONVERSYS_USER_PK_COLUMN", "id").strip()
 # Schema PostgreSQL opcional (quando a tabela não está no ``search_path`` / não é ``public``).
 CONVERSYS_USER_TABLE_SCHEMA = os.environ.get("CONVERSYS_USER_TABLE_SCHEMA", "").strip()
@@ -340,6 +348,90 @@ CONVERSYS_USERPROFILE_LINK_MODE = os.environ.get("CONVERSYS_USERPROFILE_LINK_MOD
 # Coluna FK em userprofiles (só usada em modo ``fk``).
 CONVERSYS_USERPROFILE_USER_FK_COLUMN = os.environ.get(
     "CONVERSYS_USERPROFILE_USER_FK_COLUMN", "user_id"
+).strip()
+# Softdesk usuários (GET /api/api.php/usuario): sincroniza ID para ``userprofiles``.
+SOFTDESK_USUARIOS_PATH = os.environ.get("SOFTDESK_USUARIOS_PATH", "api/api.php/usuario").strip()
+SOFTDESK_USUARIOS_PAGE_SIZE = int(os.environ.get("SOFTDESK_USUARIOS_PAGE_SIZE", str(SOFTDESK_PAGE_SIZE)))
+SOFTDESK_USUARIOS_MAX_PAGES_PER_RUN = int(
+    os.environ.get("SOFTDESK_USUARIOS_MAX_PAGES_PER_RUN", str(SOFTDESK_MAX_PAGES_PER_RUN))
+)
+# Nome do parâmetro de filtro de tenant na API de usuários (ex.: company_id, tenant, empresa).
+SOFTDESK_USUARIOS_COMPANY_PARAM = os.environ.get("SOFTDESK_USUARIOS_COMPANY_PARAM", "company_id").strip()
+# Campos do JSON de usuários Softdesk:
+# - SOFTDESK_USUARIO_ID_FIELDS: campo(s) com ID do usuário Softdesk.
+# - SOFTDESK_USUARIO_MATCH_FIELDS: campo(s) que correspondem ao campo
+#   ``CONVERSYS_USER_COL_SOFTDESK_MATCH`` no UserProfile.
+SOFTDESK_USUARIO_ID_FIELDS = os.environ.get(
+    "SOFTDESK_USUARIO_ID_FIELDS",
+    "id,id_usuario,codigo_usuario_softdesk,codigo_usuario,codigo",
+).strip()
+SOFTDESK_USUARIO_MATCH_FIELDS = os.environ.get(
+    "SOFTDESK_USUARIO_MATCH_FIELDS",
+    "codigo_usuario_sap,codigo_usuario,internal_key,InternalKey,user_code,UserCode,username,login,email,eMail",
+).strip()
+# Integração por e-mail: campos possíveis no JSON de usuários Softdesk.
+SOFTDESK_USUARIO_EMAIL_FIELDS = os.environ.get(
+    "SOFTDESK_USUARIO_EMAIL_FIELDS",
+    "email,eMail,Email,email_address",
+).strip()
+# Campo(s) ``codigo`` no JSON = id Softdesk → gravado em ``user_profiles.id_softdesk``.
+SOFTDESK_USUARIO_SOFTDESK_CODE_FIELDS = os.environ.get(
+    "SOFTDESK_USUARIO_SOFTDESK_CODE_FIELDS",
+    "codigo,Código,código,Codigo,code",
+).strip()
+# Campo(s) ``codigo_integracao`` no JSON = ``user_profiles.user_id``.
+SOFTDESK_USUARIO_INTEGRATION_CODE_FIELDS = os.environ.get(
+    "SOFTDESK_USUARIO_INTEGRATION_CODE_FIELDS",
+    "codigo_integracao,codigoIntegracao,codigointegracao,integracao_codigo,integration_code",
+).strip()
+# Coluna de tenant/cliente no userprofile para limitar updates na integração por e-mail.
+CONVERSYS_USERPROFILE_CLIENT_CODE_COLUMN = os.environ.get(
+    "CONVERSYS_USERPROFILE_CLIENT_CODE_COLUMN", "company_id"
+).strip()
+# Integração Softdesk → Conversys (botão "Integração conversys"): só ``user_profiles``.
+CONVERSYS_SOFTDESK_USERPROFILE_TABLE = os.environ.get(
+    "CONVERSYS_SOFTDESK_USERPROFILE_TABLE", "user_profiles"
+).strip()
+CONVERSYS_SOFTDESK_USERPROFILE_TABLE_SCHEMA = os.environ.get(
+    "CONVERSYS_SOFTDESK_USERPROFILE_TABLE_SCHEMA", ""
+).strip()
+CONVERSYS_SOFTDESK_USERPROFILE_SOFTDESK_ID_COLUMN = os.environ.get(
+    "CONVERSYS_SOFTDESK_USERPROFILE_SOFTDESK_ID_COLUMN", "id_softdesk"
+).strip()
+CONVERSYS_SOFTDESK_USERPROFILE_USER_ID_COLUMN = os.environ.get(
+    "CONVERSYS_SOFTDESK_USERPROFILE_USER_ID_COLUMN", "user_id"
+).strip()
+# Coluna em ``user_profiles`` onde entra o ``id`` do usuário em ``auth_user``/``users`` após cruzar e-mail com a import Django.
+# Vazio = usa ``CONVERSYS_SOFTDESK_USERPROFILE_USER_ID_COLUMN`` (ex.: ``user_id``). Use ``id`` só se o perfil compartilhar PK com o usuário.
+CONVERSYS_SOFTDESK_IMPORT_PROFILE_USER_KEY_COLUMN = os.environ.get(
+    "CONVERSYS_SOFTDESK_IMPORT_PROFILE_USER_KEY_COLUMN", ""
+).strip()
+# Painel validação Softdesk: máximo de linhas do SELECT em ``user_profiles``.
+SOFTDESK_VALIDATION_USER_PROFILES_LIMIT = int(
+    os.environ.get("SOFTDESK_VALIDATION_USER_PROFILES_LIMIT", "500")
+)
+# Painel validação: máximo de linhas exibidas da tabela ``softdesk_usuario_imports`` após gravar o JSON.
+SOFTDESK_VALIDATION_IMPORT_PREVIEW_LIMIT = int(
+    os.environ.get("SOFTDESK_VALIDATION_IMPORT_PREVIEW_LIMIT", "2000")
+)
+# Painel validação: após buscar JSON da API, resolve e-mail → id na tabela de usuários do Conversys.
+CONVERSYS_SOFTDESK_API_USERS_TABLE = os.environ.get(
+    "CONVERSYS_SOFTDESK_API_USERS_TABLE", "users"
+).strip()
+CONVERSYS_SOFTDESK_API_USERS_TABLE_SCHEMA = os.environ.get(
+    "CONVERSYS_SOFTDESK_API_USERS_TABLE_SCHEMA", ""
+).strip()
+CONVERSYS_SOFTDESK_API_USERS_EMAIL_COLUMN = os.environ.get(
+    "CONVERSYS_SOFTDESK_API_USERS_EMAIL_COLUMN", "email"
+).strip()
+# Colunas onde o e-mail de login pode estar (ex.: ``auth_user`` com e-mail em ``username`` ou ``email_address``).
+# Só entram na query as que existirem na tabela.
+CONVERSYS_SOFTDESK_API_USERS_MATCH_COLUMNS = os.environ.get(
+    "CONVERSYS_SOFTDESK_API_USERS_MATCH_COLUMNS",
+    "email,email_address,username",
+).strip()
+CONVERSYS_SOFTDESK_API_USERS_PK_COLUMN = os.environ.get(
+    "CONVERSYS_SOFTDESK_API_USERS_PK_COLUMN", "id"
 ).strip()
 # JSON: listas de chaves no JSON onde procurar a lista (opcional). Padrão cobre atividades, listaAtividades, etc.
 DOSSIE_ATIVIDADE_LIST_KEYS = os.environ.get("DOSSIE_ATIVIDADE_LIST_KEYS", "").strip()

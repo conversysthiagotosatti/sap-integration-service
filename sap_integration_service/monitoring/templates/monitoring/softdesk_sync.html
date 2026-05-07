@@ -56,6 +56,7 @@
     <nav>
       <a href="{% url 'integration-dashboard' %}">Painel SAP</a>
       <a href="{% url 'softdesk-sync-dashboard' %}">Softdesk</a>
+      <a href="{% url 'softdesk-users-validation' %}">Validação usuários Softdesk</a>
       <a href="/admin/">Admin Django</a>
     </nav>
     <span class="user">
@@ -69,6 +70,13 @@
       (<span class="mono">RetornaDossie</span>) e grava no banco para <strong>cada linha</strong> listada
       (até o limite configurável em <span class="mono">SOFTDESK_SYNC_UI_BATCH_MAX</span>).
       O botão <strong>Sincronizar</strong> na linha continua disponível para inspeção manual no modal.
+      Em cada ciclo automático, também sincroniza usuários Softdesk para
+      <span class="mono">userprofiles.codigo_usuario_softdesk</span>.
+      {% if softdesk_company_id %}
+      Company em uso no ciclo: <span class="mono">{{ softdesk_company_id }}</span>.
+      {% else %}
+      Company no ciclo: payload sem filtro (use <span class="mono">?company_id=SEU_TENANT</span> para filtrar).
+      {% endif %}
     </p>
 
     <div class="auto-bar" id="auto-bar" aria-live="polite">
@@ -76,6 +84,7 @@
       <span id="auto-state">iniciando…</span>
       <button type="button" class="ghost" id="btn-pause">Pausar</button>
       <span class="small" id="auto-last">Último ciclo: —</span>
+      <span class="small" id="auto-users">Usuários: —</span>
     </div>
 
     {% if load_error %}
@@ -143,6 +152,7 @@
       const syncCycleUrl = "{% url 'softdesk-api-sync-cycle' %}";
       const intervalMs = {{ softdesk_auto_interval_sec|default:60 }} * 1000;
       const firstDelayMs = {{ softdesk_auto_first_delay_sec|default:3 }} * 1000;
+      const companyId = "{{ softdesk_company_id|default:''|escapejs }}";
 
       const modal = document.getElementById("json-modal");
       const pre = document.getElementById("json-modal-body");
@@ -154,6 +164,7 @@
       const tableWrap = document.getElementById("table-wrap");
       const autoState = document.getElementById("auto-state");
       const autoLast = document.getElementById("auto-last");
+      const autoUsers = document.getElementById("auto-users");
       const btnPause = document.getElementById("btn-pause");
 
       function getCookie(name) {
@@ -263,7 +274,7 @@
               "Content-Type": "application/json",
               "X-CSRFToken": getCsrf(),
             },
-            body: "{}",
+            body: JSON.stringify({ company_id: companyId }),
           });
           var j = await r.json();
           if (j.load_error) {
@@ -275,8 +286,21 @@
           if (c) {
             var line = c.ok_count + " ok, " + c.error_count + " erro(s), " + c.processadas + " processada(s)";
             autoLast.innerHTML = "Último ciclo: <span class=\"" + (c.error_count ? "err" : "ok") + "\">" + esc(line) + "</span> — " + esc(c.finished_at || "");
+            if (autoUsers) {
+              if (c.users_sync && c.users_sync.ok) {
+                var u = c.users_sync;
+                var uLine = "Usuários: " + u.updated + " atualizados, " + u.unchanged + " sem mudança, " + u.not_found + " sem match, " + u.skipped + " ignorados";
+                autoUsers.innerHTML = "<span class=\"ok\">" + esc(uLine) + "</span>";
+              } else if (c.users_sync) {
+                var detail = c.users_sync.detail ? " (" + c.users_sync.detail + ")" : "";
+                autoUsers.innerHTML = "<span class=\"err\">Usuários: falha na sincronização" + esc(detail) + "</span>";
+              } else {
+                autoUsers.textContent = "Usuários: —";
+              }
+            }
           } else if (!j.ok && j.load_error) {
             autoLast.textContent = "Último ciclo falhou ao carregar lista.";
+            if (autoUsers) autoUsers.textContent = "Usuários: —";
           }
           autoState.textContent = paused ? "pausado" : "aguardando próximo ciclo…";
         } catch (err) {

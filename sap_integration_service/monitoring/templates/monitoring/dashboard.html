@@ -81,6 +81,7 @@
     <nav>
       <a href="{% url 'integration-dashboard' %}">Painel SAP</a>
       <a href="{% url 'softdesk-sync-dashboard' %}">Sincronização Softdesk</a>
+      <a href="{% url 'softdesk-users-validation' %}">Validação usuários Softdesk</a>
       <a href="/admin/">Admin Django</a>
     </nav>
     <span class="user">
@@ -178,6 +179,21 @@
               <input type="text" id="users_conv_company_id" name="company_id" value="{{ company_filter }}" placeholder="ex.: EMPRESA-01" required autocomplete="off">
             </div>
             <button type="submit">Propagar p/ tabela de usuários</button>
+          </form>
+          <p class="small" style="margin:0.75rem 0 0.35rem;">
+            <strong>Softdesk</strong>: <code>GET /api/api.php/usuario</code> e grava
+            <span class="mono">codigo_usuario_softdesk</span> no <span class="mono">userprofiles</span>,
+            usando match por <span class="mono">codigo_usuario_sap</span> (ajustável via
+            <span class="mono">CONVERSYS_USER_COL_SOFTDESK_MATCH</span> e
+            <span class="mono">SOFTDESK_USUARIO_MATCH_FIELDS</span>).
+          </p>
+          <form class="filters" method="post" action="{% url 'integration-sync-softdesk-users-userprofile' %}" style="margin-bottom:0;">
+            {% csrf_token %}
+            <div>
+              <label for="softdesk_users_company_id">company_id</label>
+              <input type="text" id="softdesk_users_company_id" name="company_id" value="{{ company_filter }}" placeholder="ex.: EMPRESA-01" required autocomplete="off">
+            </div>
+            <button type="submit">Vincular ID Softdesk no UserProfile</button>
           </form>
           {% if company_filter and users_sap_count is not None %}
           <p class="small" style="margin-top:0.75rem;margin-bottom:0;">
