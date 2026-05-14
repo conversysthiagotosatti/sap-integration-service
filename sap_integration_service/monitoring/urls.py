@@ -49,6 +49,11 @@ urlpatterns = [
     path("softdesk/api/chamados/", views.SoftdeskChamadosJsonView.as_view(), name="softdesk-api-chamados"),
     path("softdesk/api/sync-cycle/", views.SoftdeskSyncCycleView.as_view(), name="softdesk-api-sync-cycle"),
     path(
+        "softdesk/api/sync-chamados-dossie/",
+        views.SoftdeskChamadosDossieListSyncView.as_view(),
+        name="softdesk-api-sync-chamados-dossie",
+    ),
+    path(
         "process-queue/<int:item_id>/",
         process_views.ProcessQueueItemView.as_view(),
         name="integration-process-queue-item",

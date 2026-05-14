@@ -29,7 +29,7 @@ if DEBUG and not CSRF_TRUSTED_ORIGINS:
         for h in ALLOWED_HOSTS
         if h and h not in ("*", ".") and not h.startswith(".")
     ]
-    _dev_ports = ("8000", "8001", "8080")
+    _dev_ports = ("8000", "8001", "8002", "8003", "8080")
     for host in _dev_hosts:
         for port in _dev_ports:
             CSRF_TRUSTED_ORIGINS.extend(
@@ -312,6 +312,27 @@ CONVERSYS_STATUS_CHAMADO_CONFIG_TABLE = os.environ.get(
     "CONVERSYS_STATUS_CHAMADO_CONFIG_TABLE", "helpdesk_statuschamadoconfig"
 ).strip()
 CONVERSYS_CHAMADOS_QUERY_LIMIT = int(os.environ.get("CONVERSYS_CHAMADOS_QUERY_LIMIT", "2000"))
+# Inserção em ``helpdesk_chamado`` quando não existir linha com o ``codigo_helpdesk_api`` do dossiê.
+# ``DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID`` = PK do usuário (tabela ``auth_user`` no Conversys).
+DOSSIE_SYNC_CREATE_CHAMADO = os.environ.get("DOSSIE_SYNC_CREATE_CHAMADO", "true").lower() in ("1", "true", "yes")
+_dossie_sol = (os.environ.get("DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID") or "").strip()
+DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID = int(_dossie_sol) if _dossie_sol.isdigit() else None
+DOSSIE_SYNC_DEFAULT_STATUS_ID = int(os.environ.get("DOSSIE_SYNC_DEFAULT_STATUS_ID", "1"))
+DOSSIE_SYNC_DEFAULT_PRIORIDADE = (os.environ.get("DOSSIE_SYNC_DEFAULT_PRIORIDADE", "MEDIA") or "MEDIA").strip()[:20]
+DOSSIE_SYNC_DEFAULT_SLA_HORAS = int(os.environ.get("DOSSIE_SYNC_DEFAULT_SLA_HORAS", "48"))
+# Valor gravado em ``helpdesk_chamado.email_externo_id`` no INSERT (Conversys exige NOT NULL em alguns bancos).
+# Vazio = sintético ``softdesk-dossie:{codigo_helpdesk_api}`` (até 512 caracteres).
+DOSSIE_SYNC_EMAIL_EXTERNO_ID = (os.environ.get("DOSSIE_SYNC_EMAIL_EXTERNO_ID") or "").strip()[:512]
+# Texto gravado em ``email_registro_json`` no INSERT (NOT NULL em alguns bancos). Vazio → ``{}``.
+DOSSIE_SYNC_EMAIL_REGISTRO_JSON = (os.environ.get("DOSSIE_SYNC_EMAIL_REGISTRO_JSON") or "").strip()
+# Coluna FK do cliente helpdesk em ``helpdesk_chamado`` (Django: ``cliente_helpdesk_id``).
+DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN = os.environ.get(
+    "DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN", "cliente_helpdesk_id"
+).strip()
+# Validação de FK: tabela do catálogo ClienteHelpdesk. Vazio = não verifica existência do id.
+CONVERSYS_CLIENTE_HELPDESK_TABLE = os.environ.get(
+    "CONVERSYS_CLIENTE_HELPDESK_TABLE", "helpdesk_clientehelpdesk"
+).strip()
 CONVERSYS_ATIVIDADE_TABLE = os.environ.get(
     "CONVERSYS_ATIVIDADE_TABLE", "helpdesk_atividadechamado"
 ).strip()

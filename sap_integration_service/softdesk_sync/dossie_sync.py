@@ -2,6 +2,12 @@
 Após ``RetornaDossie``, relaciona o JSON ao chamado no PostgreSQL do Conversys
 (``historico_clientes``) e aplica UPDATE + linhas em ``helpdesk_chamadohistorico``.
 
+Se não existir linha com o ``codigo_helpdesk_api`` do dossiê, pode **criar** o chamado
+(``DOSSIE_SYNC_CREATE_CHAMADO`` + ``DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID``;
+``email_externo_id`` com ``DOSSIE_SYNC_EMAIL_EXTERNO_ID`` ou valor sintético;
+``email_registro_json`` com ``DOSSIE_SYNC_EMAIL_REGISTRO_JSON`` ou ``{}``;
+coluna de cliente com ``DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN`` / parâmetro ``cliente_helpdesk_id`` — ver ``core.settings``).
+
 O campo ``status`` do JSON é resolvido para o **id** da tabela de configuração de status
 (``CONVERSYS_STATUS_CHAMADO_CONFIG_TABLE``), casando com ``codigo_integracao``, e esse id
 é gravado na coluna física do chamado (padrão ``status_id`` — ver ``SOFTDESK_CHAMADO_STATUS_FIELD``).
@@ -15,6 +21,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import connections, transaction
+from django.db.utils import IntegrityError
 from django.utils import timezone
 
 from softdesk_sync.atividades_sync import persist_atividades_from_dossie
@@ -399,10 +406,21 @@ def _base_result(
     return out
 
 
-def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -> dict[str, Any]:
+def sync_chamado_from_dossie(
+    codigo_helpdesk_api: str,
+    dossie: dict[str, Any],
+    *,
+    cliente_helpdesk_id: int | None = None,
+) -> dict[str, Any]:
     """
     Localiza ``helpdesk_chamado`` por ``codigo_helpdesk_api``, aplica mudanças vindas do dossiê
     e grava ``helpdesk_chamadohistorico``. O status do dossiê vira FK via tabela de config.
+
+    Se não houver linha e ``DOSSIE_SYNC_CREATE_CHAMADO`` estiver ativo, insere um novo chamado
+    (requer ``DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID``).
+
+    Se ``cliente_helpdesk_id`` for informado (PK em ``helpdesk_clientehelpdesk``), grava/atualiza a coluna
+    configurada em ``DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN`` (padrão ``cliente_helpdesk_id``).
 
     Retorno inclui ``steps`` (fases), ``dossie_extraction``, ``field_comparisons``, ``database``.
     """
@@ -415,10 +433,36 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
         steps.append(entry)
 
     codigo = (codigo_helpdesk_api or "").strip()
-    step("1_entrada", "Início da sincronização", codigo_helpdesk_api=codigo)
-
     if not codigo:
         return _base_result(ok=False, steps=steps, detail="codigo_helpdesk_api vazio.")
+
+    chd_col = (getattr(settings, "DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN", "cliente_helpdesk_id") or "cliente_helpdesk_id").strip()
+    if not _TABLE_RE.match(chd_col):
+        return _base_result(
+            ok=False,
+            steps=steps,
+            detail="DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN inválido (apenas letras, números e _).",
+        )
+
+    cliente_helpdesk_id_norm: int | None = None
+    if cliente_helpdesk_id is not None:
+        try:
+            v = int(cliente_helpdesk_id)
+        except (TypeError, ValueError):
+            return _base_result(
+                ok=False,
+                steps=steps,
+                detail="cliente_helpdesk_id inválido (use inteiro).",
+            )
+        if v <= 0:
+            return _base_result(
+                ok=False,
+                steps=steps,
+                detail="cliente_helpdesk_id deve ser um inteiro positivo.",
+            )
+        cliente_helpdesk_id_norm = v
+
+    step("1_entrada", "Início da sincronização", codigo_helpdesk_api=codigo, cliente_helpdesk_id=cliente_helpdesk_id_norm)
 
     if "conversys" not in settings.DATABASES:
         return _base_result(
@@ -465,6 +509,7 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
         chamado=chamado_tbl,
         historico=hist_tbl,
         chamado_status_col=status_col,
+        cliente_helpdesk_col=chd_col,
         status_config=cfg_tbl or "(desligado — sem resolução de status por codigo_integracao)",
     )
 
@@ -507,6 +552,7 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
         "status_config_table": cfg_tbl or None,
         "softdesk_id": novo_sid,
         "softdesk_id_source": sid_source or None,
+        "cliente_helpdesk_id_alvo": cliente_helpdesk_id_norm,
     }
     step(
         "5_campos_extraidos",
@@ -522,47 +568,6 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
     try:
         with transaction.atomic(using="conversys"):
             with conn.cursor() as cursor:
-                step(
-                    "6_sql_select",
-                    "SELECT no PostgreSQL (Conversys)",
-                    sql=f"FROM {chamado_tbl} WHERE codigo_helpdesk_api = %s",
-                )
-                cursor.execute(
-                    f"""
-                    SELECT {qn("id")}, {qn("titulo")}, {qn("descricao")}, {qn(status_col)},
-                           {qn("softdesk_id")}, {qn("integrado_softdesk")}, {qn("integracao_status")}
-                    FROM {qn(chamado_tbl)}
-                    WHERE {qn("codigo_helpdesk_api")} = %s
-                    LIMIT 1
-                    """,
-                    [codigo],
-                )
-                row = cursor.fetchone()
-                if not row:
-                    return _base_result(
-                        ok=False,
-                        steps=steps,
-                        detail=f"Nenhum registro em {chamado_tbl} com codigo_helpdesk_api={codigo!r}.",
-                    )
-
-                cid, cur_titulo, cur_desc, cur_status, cur_sid, cur_integ, cur_int_stat = row
-                cur_titulo = cur_titulo or ""
-                cur_desc = cur_desc or ""
-                cur_status = "" if cur_status is None else str(cur_status).strip()
-                cur_integ = bool(cur_integ)
-                cur_int_stat = (cur_int_stat or "").strip()
-
-                antes = {
-                    "chamado_id": cid,
-                    "titulo": (cur_titulo or "")[:120],
-                    "descricao_len": len(cur_desc or ""),
-                    status_col: cur_status,
-                    "softdesk_id": cur_sid,
-                    "integrado_softdesk": cur_integ,
-                    "integracao_status": cur_int_stat,
-                }
-                step("7_estado_banco", "Registro atual no banco", **antes)
-
                 novo_status_id: int | None = None
                 status_lookup_detail = ""
                 matched_needle: str | None = None
@@ -576,7 +581,7 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
                 extraction["status_lookup_detail"] = status_lookup_detail
                 extraction["status_matched_needle"] = matched_needle
                 step(
-                    "7b_status_config",
+                    "6_status_config",
                     "Status do JSON → id em tabela de config (codigo_integracao)",
                     status_needles=status_needles,
                     status_id=novo_status_id,
@@ -584,6 +589,243 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
                     detalhe=status_lookup_detail,
                     tabela=cfg_tbl or None,
                 )
+
+                if cliente_helpdesk_id_norm is not None:
+                    ch_tbl = (getattr(settings, "CONVERSYS_CLIENTE_HELPDESK_TABLE", "helpdesk_clientehelpdesk") or "").strip()
+                    if ch_tbl and _TABLE_RE.match(ch_tbl):
+                        cursor.execute(
+                            f"SELECT 1 FROM {qn(ch_tbl)} WHERE {qn('id')} = %s LIMIT 1",
+                            [cliente_helpdesk_id_norm],
+                        )
+                        if not cursor.fetchone():
+                            return _base_result(
+                                ok=False,
+                                steps=steps,
+                                detail=(
+                                    f"cliente_helpdesk_id={cliente_helpdesk_id_norm} não existe na tabela {ch_tbl!r}."
+                                ),
+                            )
+                    step(
+                        "6b_cliente_helpdesk",
+                        "Cliente helpdesk informado na integração",
+                        cliente_helpdesk_id=cliente_helpdesk_id_norm,
+                        tabela_validacao=ch_tbl or None,
+                    )
+
+                step(
+                    "6_sql_select",
+                    "SELECT no PostgreSQL (Conversys)",
+                    sql=f"FROM {chamado_tbl} WHERE codigo_helpdesk_api = %s",
+                )
+                cursor.execute(
+                    f"""
+                    SELECT {qn("id")}, {qn("titulo")}, {qn("descricao")}, {qn(status_col)},
+                           {qn("softdesk_id")}, {qn("integrado_softdesk")}, {qn("integracao_status")},
+                           {qn(chd_col)}
+                    FROM {qn(chamado_tbl)}
+                    WHERE {qn("codigo_helpdesk_api")} = %s
+                    LIMIT 1
+                    """,
+                    [codigo],
+                )
+                row = cursor.fetchone()
+                if not row:
+                    if not getattr(settings, "DOSSIE_SYNC_CREATE_CHAMADO", True):
+                        return _base_result(
+                            ok=False,
+                            steps=steps,
+                            detail=f"Nenhum registro em {chamado_tbl} com codigo_helpdesk_api={codigo!r}.",
+                        )
+                    sol_id = getattr(settings, "DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID", None)
+                    if not sol_id or int(sol_id) <= 0:
+                        return _base_result(
+                            ok=False,
+                            steps=steps,
+                            detail=(
+                                f"Nenhum registro com codigo_helpdesk_api={codigo!r}. "
+                                "Defina DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID (PK do usuário solicitante no Conversys, "
+                                "ex.: auth_user.id) para criar o chamado automaticamente, ou defina "
+                                "DOSSIE_SYNC_CREATE_CHAMADO=false para manter apenas atualização."
+                            ),
+                        )
+                    user_tbl = (getattr(settings, "CONVERSYS_USER_TABLE", "auth_user") or "auth_user").strip()
+                    if not _TABLE_RE.match(user_tbl):
+                        return _base_result(
+                            ok=False,
+                            steps=steps,
+                            detail="CONVERSYS_USER_TABLE inválido para validar solicitante.",
+                        )
+                    cursor.execute(
+                        f"SELECT 1 FROM {qn(user_tbl)} WHERE {qn('id')} = %s LIMIT 1",
+                        [int(sol_id)],
+                    )
+                    if not cursor.fetchone():
+                        return _base_result(
+                            ok=False,
+                            steps=steps,
+                            detail=(
+                                f"DOSSIE_SYNC_DEFAULT_SOLICITANTE_ID={sol_id} não existe na tabela {user_tbl!r}."
+                            ),
+                        )
+
+                    default_sid = int(getattr(settings, "DOSSIE_SYNC_DEFAULT_STATUS_ID", 1))
+                    ins_status_id = novo_status_id if novo_status_id is not None else default_sid
+                    titulo_ins = (novo_titulo or f"Chamado Softdesk {codigo}")[:255]
+                    desc_ins = (nova_desc or f"Sincronizado do Softdesk (código API {codigo}).") or "."
+                    prior = str(getattr(settings, "DOSSIE_SYNC_DEFAULT_PRIORIDADE", "MEDIA"))[:20]
+                    sla_h = int(getattr(settings, "DOSSIE_SYNC_DEFAULT_SLA_HORAS", 48))
+                    cod_api = codigo[:64]
+                    email_ext = (getattr(settings, "DOSSIE_SYNC_EMAIL_EXTERNO_ID", None) or "").strip()
+                    if not email_ext:
+                        email_ext = f"softdesk-dossie:{cod_api}"[:512]
+                    else:
+                        email_ext = email_ext[:512]
+                    email_reg_json = (getattr(settings, "DOSSIE_SYNC_EMAIL_REGISTRO_JSON", "") or "").strip() or "{}"
+                    if len(email_reg_json) > 262144:
+                        email_reg_json = email_reg_json[:262144]
+                    sid_ins = novo_sid
+                    ci_ins: int | None = None
+                    if novo_sid is not None:
+                        ci_ins = int(novo_sid)
+                    elif codigo.isdigit():
+                        ci_ins = int(codigo)
+                    now_ts = timezone.now()
+                    step(
+                        "6c_insert_chamado",
+                        "INSERT em helpdesk_chamado (sem linha com codigo_helpdesk_api)",
+                        solicitante_id=int(sol_id),
+                        status_id=ins_status_id,
+                        codigo_integracao=ci_ins,
+                        email_externo_id=email_ext[:80],
+                        cliente_helpdesk_id=cliente_helpdesk_id_norm,
+                        cliente_helpdesk_col=chd_col,
+                    )
+                    try:
+                        cursor.execute(
+                            f"""
+                            INSERT INTO {qn(chamado_tbl)} (
+                                {qn("titulo")},
+                                {qn("descricao")},
+                                {qn(status_col)},
+                                {qn("solicitante_id")},
+                                {qn("prioridade")},
+                                {qn("sla_horas")},
+                                {qn("codigo_helpdesk_api")},
+                                {qn("email_externo_id")},
+                                {qn("email_registro_json")},
+                                {qn(chd_col)},
+                                {qn("softdesk_id")},
+                                {qn("codigo_integracao")},
+                                {qn("integrado_softdesk")},
+                                {qn("integracao_status")},
+                                {qn("integracao_ultimo_erro")},
+                                {qn("criado_em")},
+                                {qn("atualizado_em")}
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING {qn("id")}
+                            """,
+                            [
+                                titulo_ins,
+                                desc_ins,
+                                ins_status_id,
+                                int(sol_id),
+                                prior,
+                                sla_h,
+                                cod_api,
+                                email_ext,
+                                email_reg_json,
+                                cliente_helpdesk_id_norm,
+                                sid_ins,
+                                ci_ins,
+                                True,
+                                "enviado",
+                                "",
+                                now_ts,
+                                now_ts,
+                            ],
+                        )
+                        ins_one = cursor.fetchone()
+                        if not ins_one:
+                            return _base_result(ok=False, steps=steps, detail="INSERT não retornou id.")
+                        cid_new = int(ins_one[0])
+                    except IntegrityError as exc:
+                        logger.warning(
+                            "dossie_sync.insert_integrity",
+                            extra={"codigo": codigo, "error": str(exc)},
+                        )
+                        return _base_result(
+                            ok=False,
+                            steps=steps,
+                            detail=f"INSERT falhou (integridade): {exc}",
+                        )
+
+                    ins_hist_sql = f"""
+                        INSERT INTO {qn(hist_tbl)} (
+                            {qn("chamado_id")},
+                            {qn("status_anterior")},
+                            {qn("status_novo")},
+                            {qn("campo")},
+                            {qn("valor_antigo")},
+                            {qn("valor_novo")},
+                            {qn("usuario_id")},
+                            {qn("observacao")},
+                            {qn("criado_em")}
+                        ) VALUES (%s, %s, %s, NULL, NULL, NULL, NULL, %s, %s)
+                    """
+                    cursor.execute(
+                        ins_hist_sql,
+                        [
+                            cid_new,
+                            None,
+                            str(ins_status_id)[:20],
+                            "Chamado criado a partir do dossiê Softdesk (micro-sap).",
+                            now_ts,
+                        ],
+                    )
+                    step("6d_historico_criacao", "INSERT inicial em helpdesk_chamadohistorico", chamado_id=cid_new)
+                    ativ_ins = persist_atividades_from_dossie(
+                        cursor=cursor,
+                        qn=qn,
+                        chamado_id=cid_new,
+                        inner=inner,
+                        dossie=dossie,
+                        steps=steps,
+                    )
+                    step("6e_insert_ok", "Chamado criado no Conversys", chamado_id=cid_new)
+                    return _base_result(
+                        ok=True,
+                        steps=steps,
+                        chamado_id=cid_new,
+                        created=True,
+                        updated=False,
+                        dossie_extraction=extraction,
+                        field_comparisons=comparisons,
+                        database={
+                            "insert_executed": True,
+                            "historico_inserts": 1,
+                            "atividades": ativ_ins,
+                        },
+                        detail="Chamado criado no banco (não existia linha com este codigo_helpdesk_api).",
+                    )
+
+                cid, cur_titulo, cur_desc, cur_status, cur_sid, cur_integ, cur_int_stat, cur_chd = row
+                cur_titulo = cur_titulo or ""
+                cur_desc = cur_desc or ""
+                cur_status = "" if cur_status is None else str(cur_status).strip()
+                cur_integ = bool(cur_integ)
+                cur_int_stat = (cur_int_stat or "").strip()
+
+                antes = {
+                    "chamado_id": cid,
+                    "titulo": (cur_titulo or "")[:120],
+                    "descricao_len": len(cur_desc or ""),
+                    status_col: cur_status,
+                    "softdesk_id": cur_sid,
+                    chd_col: cur_chd,
+                    "integrado_softdesk": cur_integ,
+                    "integracao_status": cur_int_stat,
+                }
+                step("7_estado_banco", "Registro atual no banco", **antes)
 
                 cur_status_norm = _coerce_int_id(cur_status)
 
@@ -734,6 +976,34 @@ def sync_chamado_from_dossie(codigo_helpdesk_api: str, dossie: dict[str, Any]) -
                             "campo": "softdesk_id",
                             "acao": "ignorar",
                             "motivo": "não numérico ou ausente no JSON",
+                        }
+                    )
+
+                if cliente_helpdesk_id_norm is not None:
+                    cur_chd_norm = _coerce_int_id(cur_chd)
+                    aplicar = cliente_helpdesk_id_norm != cur_chd_norm
+                    cmp_field(
+                        chd_col,
+                        novo=cliente_helpdesk_id_norm,
+                        atual=cur_chd,
+                        aplicar=aplicar,
+                        motivo_skip=None if aplicar else "igual ao banco",
+                    )
+                    if aplicar:
+                        updates.append(f"{qn(chd_col)} = %s")
+                        params.append(cliente_helpdesk_id_norm)
+                        changed_fields.append(chd_col)
+                        add_hist(
+                            campo=chd_col,
+                            v_old="" if cur_chd is None else str(cur_chd),
+                            v_new=str(cliente_helpdesk_id_norm),
+                        )
+                else:
+                    comparisons.append(
+                        {
+                            "campo": chd_col,
+                            "acao": "ignorar",
+                            "motivo": "cliente_helpdesk_id não informado na integração",
                         }
                     )
 

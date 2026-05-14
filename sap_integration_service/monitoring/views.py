@@ -41,6 +41,7 @@ from integrations.users_conversys_sync import sync_usuario_sap_to_conversys_user
 from integrations.users_sync import sync_users
 from logs.models import SapIntegrationLog
 from sap_queue.models import SapQueue
+from softdesk_sync.chamados_por_cliente import codigos_from_chamados_payload, sync_chamados_por_lista_dossie
 from softdesk_sync.client import SoftdeskAPIClient
 from softdesk_sync.dossie import fetch_dossie
 from softdesk_sync.dossie_sync import sync_chamado_from_dossie
@@ -625,8 +626,63 @@ class SoftdeskSyncCycleView(View):
         )
 
 
+@method_decorator(csrf_protect, name="dispatch")
+class SoftdeskChamadosDossieListSyncView(View):
+    """
+    POST JSON: ``{"chamados": "40675, 40676"}`` ou lista; opcional ``cliente_helpdesk_id`` (ou ``cliente_id``)
+    — PK em ``helpdesk_clientehelpdesk`` gravado em cada chamado sincronizado.
+    """
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        payload = _request_json_payload(request)
+        raw_field = payload.get("chamados")
+        if raw_field is None:
+            raw_field = payload.get("codigos")
+        codigos, parse_stats = codigos_from_chamados_payload(raw_field)
+        if not codigos:
+            return JsonResponse(
+                {
+                    "detail": "Informe ao menos um código em chamados (texto separado por vírgula ou lista JSON).",
+                    "parse": parse_stats,
+                },
+                status=400,
+                json_dumps_params={"ensure_ascii": False},
+            )
+        cliente_hid: int | None = None
+        raw_ch = payload.get("cliente_helpdesk_id")
+        if raw_ch is None or raw_ch == "":
+            raw_ch = payload.get("cliente_id")
+        if raw_ch is not None and str(raw_ch).strip() != "":
+            s = str(raw_ch).strip()
+            if not s.isdigit():
+                return JsonResponse(
+                    {
+                        "detail": "cliente_helpdesk_id deve ser numérico (inteiro positivo) quando informado.",
+                        "parse": parse_stats,
+                    },
+                    status=400,
+                    json_dumps_params={"ensure_ascii": False},
+                )
+            cliente_hid = int(s)
+            if cliente_hid <= 0:
+                return JsonResponse(
+                    {
+                        "detail": "cliente_helpdesk_id deve ser um inteiro positivo.",
+                        "parse": parse_stats,
+                    },
+                    status=400,
+                    json_dumps_params={"ensure_ascii": False},
+                )
+        delay_ms = max(0, int(getattr(settings, "SOFTDESK_SYNC_UI_INTER_DOSSIE_DELAY_MS", "0")))
+        out = sync_chamados_por_lista_dossie(codigos, delay_ms=delay_ms, cliente_helpdesk_id=cliente_hid)
+        out["parse"] = parse_stats
+        return JsonResponse(out, json_dumps_params={"ensure_ascii": False})
+
+
 class SoftdeskDossieFetchView(View):
-    """GET ?codigo= — proxy para exibir JSON do dossiê (evita CORS no browser)."""
+    """GET ?codigo= — proxy do dossiê; opcional ``cliente_helpdesk_id`` (ou ``cliente_id``) para gravar no chamado."""
 
     http_method_names = ["get"]
 
@@ -634,11 +690,17 @@ class SoftdeskDossieFetchView(View):
         codigo = (request.GET.get("codigo") or "").strip()
         if not codigo:
             return JsonResponse({"detail": "Parâmetro codigo é obrigatório."}, status=400)
+        ch_raw = (request.GET.get("cliente_helpdesk_id") or request.GET.get("cliente_id") or "").strip()
+        cliente_hid: int | None = None
+        if ch_raw.isdigit():
+            v = int(ch_raw)
+            if v > 0:
+                cliente_hid = v
         try:
             data = fetch_dossie(codigo)
         except RuntimeError as exc:
             return JsonResponse({"detail": str(exc)}, status=502)
         if isinstance(data, dict):
-            sync_result = sync_chamado_from_dossie(codigo, data)
+            sync_result = sync_chamado_from_dossie(codigo, data, cliente_helpdesk_id=cliente_hid)
             data = {**data, "_conversys_sync": sync_result}
         return JsonResponse(data, json_dumps_params={"ensure_ascii": False})

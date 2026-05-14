@@ -20,6 +20,16 @@
     .auto-bar strong { color: var(--text); }
     .auto-bar .ok { color: var(--ok); }
     .auto-bar .err { color: var(--err); }
+    .dossie-lista-bar { margin-bottom: 1rem; padding: 0.85rem 1rem; background: var(--card); border: 1px solid #2d3a4d; border-radius: 8px; font-size: 0.8125rem; }
+    .dossie-lista-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.65rem 0.75rem; margin-bottom: 0.45rem; }
+    .dossie-lista-bar .field-cliente { flex: 0 0 auto; min-width: 140px; max-width: 200px; }
+    .dossie-lista-bar .field-cliente label { display: block; margin-bottom: 0.35rem; }
+    .cliente-helpdesk-id-input { width: 100%; padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid #2d3a4d; background: #0f1419; color: var(--text); font-family: ui-monospace, monospace; font-size: 0.8125rem; }
+    .dossie-lista-bar label { color: var(--text); font-weight: 500; display: block; margin-bottom: 0.35rem; }
+    .chamados-csv-input { flex: 1; min-width: 200px; width: 100%; max-width: 720px; min-height: 4.5rem; padding: 0.5rem 0.65rem; border-radius: 6px; border: 1px solid #2d3a4d; background: #0f1419; color: var(--text); font-family: ui-monospace, monospace; font-size: 0.8125rem; resize: vertical; }
+    .chamados-csv-input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    #dossie-lista-sync-status.ok { color: var(--ok); }
+    #dossie-lista-sync-status.err { color: var(--err); }
     button.ghost { padding: 0.35rem 0.65rem; border-radius: 6px; border: 1px solid #2d3a4d; background: #0f1419; color: var(--text); font-size: 0.75rem; cursor: pointer; }
     button.ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
     button.ghost:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -70,6 +80,10 @@
       (<span class="mono">RetornaDossie</span>) e grava no banco para <strong>cada linha</strong> listada
       (até o limite configurável em <span class="mono">SOFTDESK_SYNC_UI_BATCH_MAX</span>).
       O botão <strong>Sincronizar</strong> na linha continua disponível para inspeção manual no modal.
+      Use o bloco abaixo para informar os <strong>códigos dos chamados</strong> (Softdesk / helpdesk API),
+      separados por vírgula: cada um é buscado via <span class="mono">RetornaDossie</span> e gravado no PostgreSQL Conversys.
+      Códigos repetidos na lista são ignorados (apenas a primeira ocorrência é processada). No banco, o mesmo
+      <span class="mono">codigo_helpdesk_api</span> não gera linha duplicada (atualiza registro existente ou cria um único, conforme configuração).
       Em cada ciclo automático, também sincroniza usuários Softdesk para
       <span class="mono">userprofiles.codigo_usuario_softdesk</span>.
       {% if softdesk_company_id %}
@@ -85,6 +99,24 @@
       <button type="button" class="ghost" id="btn-pause">Pausar</button>
       <span class="small" id="auto-last">Último ciclo: —</span>
       <span class="small" id="auto-users">Usuários: —</span>
+    </div>
+
+    <div class="dossie-lista-bar" id="dossie-lista-bar">
+      <div class="dossie-lista-row">
+        <div style="flex:1;min-width:200px;">
+          <label for="softdesk-chamados-csv">Chamados a integrar (códigos, separados por vírgula)</label>
+          <textarea id="softdesk-chamados-csv" class="chamados-csv-input" rows="3" placeholder="Ex.: 40675, 40676, 40701" autocomplete="off"></textarea>
+        </div>
+        <div class="field-cliente">
+          <label for="softdesk-cliente-helpdesk-id">ID cliente helpdesk (Conversys)</label>
+          <input type="text" id="softdesk-cliente-helpdesk-id" class="cliente-helpdesk-id-input" inputmode="numeric" placeholder="Opcional" autocomplete="off" />
+        </div>
+        <div style="align-self:flex-end;">
+          <button type="button" class="sync-btn" id="btn-sync-chamados-dossie">Sincronizar por dossiê</button>
+        </div>
+      </div>
+      <p class="small" style="margin:0 0 0.35rem;">Duplicatas na caixa de texto são descartadas antes das chamadas à API. O ID do cliente (PK <span class="mono">helpdesk_clientehelpdesk</span>) é aplicado em todos os chamados da lista quando preenchido. Resposta inclui <span class="mono">parse.duplicados_ignorados</span>.</p>
+      <p class="small" id="dossie-lista-sync-status" aria-live="polite"></p>
     </div>
 
     {% if load_error %}
@@ -150,6 +182,7 @@
     (function () {
       const dossieUrl = "{% url 'softdesk-dossie-fetch' %}";
       const syncCycleUrl = "{% url 'softdesk-api-sync-cycle' %}";
+      const syncChamadosDossieUrl = "{% url 'softdesk-api-sync-chamados-dossie' %}";
       const intervalMs = {{ softdesk_auto_interval_sec|default:60 }} * 1000;
       const firstDelayMs = {{ softdesk_auto_first_delay_sec|default:3 }} * 1000;
       const companyId = "{{ softdesk_company_id|default:''|escapejs }}";
@@ -166,6 +199,10 @@
       const autoLast = document.getElementById("auto-last");
       const autoUsers = document.getElementById("auto-users");
       const btnPause = document.getElementById("btn-pause");
+      const taChamados = document.getElementById("softdesk-chamados-csv");
+      const inpClienteHelpdeskId = document.getElementById("softdesk-cliente-helpdesk-id");
+      const btnDossieLista = document.getElementById("btn-sync-chamados-dossie");
+      const dossieListaStatus = document.getElementById("dossie-lista-sync-status");
 
       function getCookie(name) {
         const m = document.cookie.match("(^|;)\\s*" + name + "\\s*=\\s*([^;]+)");
@@ -206,6 +243,14 @@
         bindSyncButtons();
       }
 
+      function dossieQueryExtras() {
+        var cid = inpClienteHelpdeskId && inpClienteHelpdeskId.value ? inpClienteHelpdeskId.value.trim() : "";
+        if (cid && /^\d+$/.test(cid) && parseInt(cid, 10) > 0) {
+          return "&cliente_helpdesk_id=" + encodeURIComponent(cid);
+        }
+        return "";
+      }
+
       function bindSyncButtons() {
         document.querySelectorAll("button.sync-btn").forEach(function (btn) {
           if (btn._bound) return;
@@ -215,7 +260,7 @@
             if (!codigo) return;
             btn.disabled = true;
             try {
-              var r = await fetch(dossieUrl + "?codigo=" + encodeURIComponent(codigo), { headers: { Accept: "application/json" } });
+              var r = await fetch(dossieUrl + "?codigo=" + encodeURIComponent(codigo) + dossieQueryExtras(), { headers: { Accept: "application/json" } });
               var data = await r.json();
               openModalFromData(data);
             } catch (err) {
@@ -326,6 +371,60 @@
 
       bindSyncButtons();
       autoState.textContent = "primeiro ciclo em " + Math.round(firstDelayMs / 1000) + "s, depois a cada " + Math.round(intervalMs / 1000) + "s";
+
+      if (btnDossieLista && taChamados && dossieListaStatus) {
+        btnDossieLista.addEventListener("click", async function () {
+          var v = (taChamados.value || "").trim();
+          if (!v) {
+            dossieListaStatus.className = "small err";
+            dossieListaStatus.textContent = "Informe ao menos um código de chamado.";
+            return;
+          }
+          btnDossieLista.disabled = true;
+          dossieListaStatus.className = "small";
+          dossieListaStatus.textContent = "Sincronizando…";
+          try {
+            var body = { chamados: v };
+            var cid = (inpClienteHelpdeskId && inpClienteHelpdeskId.value) ? inpClienteHelpdeskId.value.trim() : "";
+            if (cid && /^\d+$/.test(cid) && parseInt(cid, 10) > 0) {
+              body.cliente_helpdesk_id = cid;
+            }
+            var r = await fetch(syncChamadosDossieUrl, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+                "X-CSRFToken": getCsrf(),
+              },
+              body: JSON.stringify(body),
+            });
+            var j = await r.json();
+            if (!r.ok) {
+              dossieListaStatus.className = "small err";
+              dossieListaStatus.textContent = j.detail ? String(j.detail) : ("Erro HTTP " + r.status);
+              openModalFromData(j);
+              return;
+            }
+            var p = j.parse || {};
+            var dup = p.duplicados_ignorados != null ? p.duplicados_ignorados : 0;
+            var ch = j.cliente_helpdesk_id != null ? j.cliente_helpdesk_id : "—";
+            dossieListaStatus.className = "small ok";
+            dossieListaStatus.textContent =
+              "Cliente helpdesk: " + esc(String(ch)) + ". Únicos: " + (p.unicos != null ? p.unicos : (j.chamados_processados || 0)) +
+              " (tokens " + (p.tokens != null ? p.tokens : "—") + ", duplicatas na lista ignoradas: " + dup + "); " +
+              (j.ok_count != null ? j.ok_count : 0) + " ok, " + (j.error_count != null ? j.error_count : 0) + " erro(s).";
+            openModalFromData(j);
+            await runSyncCycle();
+          } catch (err) {
+            dossieListaStatus.className = "small err";
+            dossieListaStatus.textContent = String(err);
+          } finally {
+            btnDossieLista.disabled = false;
+          }
+        });
+      }
+
       autoLoop();
     })();
   </script>
