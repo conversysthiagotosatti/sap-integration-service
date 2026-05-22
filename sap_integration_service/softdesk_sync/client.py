@@ -15,6 +15,7 @@ from django.conf import settings
 
 from softdesk_sync.exceptions import SoftdeskAPIError, SoftdeskRateLimitError
 from softdesk_sync.rate_limit import MinuteWindowRateLimiter
+from softdesk_sync.tenant_config import hash_api_for_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,15 @@ class SoftdeskAPIClient:
     def _timeout(self) -> float:
         return float(getattr(settings, "SOFTDESK_HTTP_TIMEOUT_SECONDS", 5))
 
-    def _headers(self) -> dict[str, str]:
+    def _hash_api_for_params(self, params: dict[str, Any] | None) -> str:
+        params = params or {}
+        for key in ("cliente", "company_id", "tenant", "empresa", "client", "cliente_id"):
+            hash_api = hash_api_for_identifier(params.get(key))
+            if hash_api:
+                return hash_api
+        return hash_api_for_identifier(getattr(settings, "SOFTDESK_DEFAULT_CLIENTE_ID", ""))
+
+    def _headers(self, params: dict[str, Any] | None = None) -> dict[str, str]:
         headers: dict[str, str] = {"Accept": "application/json"}
         token = getattr(settings, "SOFTDESK_API_TOKEN", "") or ""
         if token:
@@ -46,6 +55,8 @@ class SoftdeskAPIClient:
         hash_api = (getattr(settings, "SOFTDESK_LIST_HASH_API", "") or "").strip()
         if not hash_api:
             hash_api = (getattr(settings, "SOFTDESK_DOSSIE_HASH_API", "") or "").strip()
+        if not hash_api:
+            hash_api = self._hash_api_for_params(params)
         if hash_api:
             headers["hash-api"] = hash_api
         return headers
@@ -63,7 +74,7 @@ class SoftdeskAPIClient:
             resp = self._session.request(
                 method.upper(),
                 url,
-                headers=self._headers(),
+                headers=self._headers(params),
                 params=params or {},
                 timeout=self._timeout(),
             )

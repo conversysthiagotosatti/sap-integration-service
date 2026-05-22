@@ -10,6 +10,8 @@ from urllib.parse import quote
 import requests
 from django.conf import settings
 
+from softdesk_sync.tenant_config import hash_api_for_identifier
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,7 +26,13 @@ def build_dossie_url(chamado: str) -> str:
     return f"{base}/{rel}?{flag}&{chamado_param}={code}"
 
 
-def fetch_dossie(chamado: str) -> dict[str, Any]:
+def _hash_api_for_cliente(cliente: str | int | None) -> str:
+    return hash_api_for_identifier(cliente) or hash_api_for_identifier(
+        getattr(settings, "SOFTDESK_DEFAULT_CLIENTE_ID", "")
+    )
+
+
+def fetch_dossie(chamado: str, *, cliente: str | int | None = None) -> dict[str, Any]:
     """
     GET dossie JSON (or wrap non-JSON body). Raises on transport errors.
     """
@@ -32,6 +40,8 @@ def fetch_dossie(chamado: str) -> dict[str, Any]:
     timeout = float(getattr(settings, "SOFTDESK_DOSSIE_TIMEOUT_SECONDS", "30"))
     headers: dict[str, str] = {}
     hash_api = (getattr(settings, "SOFTDESK_DOSSIE_HASH_API", "") or "").strip()
+    if not hash_api:
+        hash_api = _hash_api_for_cliente(cliente)
     if hash_api:
         headers["hash-api"] = hash_api
     token = (getattr(settings, "SOFTDESK_DOSSIE_BEARER_TOKEN", "") or "").strip()

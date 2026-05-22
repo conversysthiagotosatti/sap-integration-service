@@ -25,6 +25,7 @@ from integrations.users_conversys_sync import (
 from softdesk_sync.exceptions import SoftdeskAPIError
 from softdesk_sync.client import SoftdeskAPIClient
 from softdesk_sync.pagination import extract_items_and_next_page
+from softdesk_sync.tenant_config import softdesk_cliente_codigo
 
 logger = logging.getLogger(__name__)
 
@@ -935,7 +936,10 @@ def fetch_softdesk_user_rows(company_id: str | None = None) -> list[dict[str, An
     auto_next = bool(getattr(settings, "SOFTDESK_AUTO_INCREMENT_PAGE", True))
     page_param = getattr(settings, "SOFTDESK_PAGE_QUERY_PARAM", "page")
     size_param = getattr(settings, "SOFTDESK_PAGE_SIZE_QUERY_PARAM", "page_size")
-    company_param = (getattr(settings, "SOFTDESK_USUARIOS_COMPANY_PARAM", "") or "").strip()
+    company_id = softdesk_cliente_codigo(
+        company_id or getattr(settings, "SOFTDESK_DEFAULT_CLIENTE_ID", "")
+    )
+    company_param = (getattr(settings, "SOFTDESK_USUARIOS_COMPANY_PARAM", "") or "cliente").strip()
     company_param_candidates = _filter_param_candidates(company_param)
 
     rows: list[dict[str, Any]] = []

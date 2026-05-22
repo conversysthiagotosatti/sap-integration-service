@@ -475,10 +475,17 @@ def sync_chamado_from_dossie(
     step("2_resposta_dossie", "Metadados da resposta HTTP", keys=meta_keys)
 
     if _dossie_is_error_response(dossie):
+        http_status = dossie.get("_http_status")
+        raw_error = dossie.get("_error") or dossie.get("_raw_body") or ""
+        detail = "Resposta do dossiê indica erro ou corpo inválido; nada foi gravado."
+        if http_status:
+            detail = f"RetornaDossie HTTP {http_status}; nada foi gravado."
+            if raw_error:
+                detail = f"{detail} {str(raw_error)[:500]}"
         return _base_result(
             ok=False,
             steps=steps,
-            detail="Resposta do dossiê indica erro ou corpo inválido; nada foi gravado.",
+            detail=detail,
             dossie_error_keys=[k for k in ("_error", "_raw_body", "_empty_body", "_http_status") if k in dossie],
         )
 

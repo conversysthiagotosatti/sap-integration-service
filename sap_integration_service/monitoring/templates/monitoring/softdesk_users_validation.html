@@ -62,16 +62,25 @@
       <form class="run-form" method="post" action="{% url 'softdesk-users-validation' %}">
         {% csrf_token %}
         <div class="run-field">
-          <label for="cliente_codigo">Código do cliente no Softdesk (query: <span class="mono">cliente</span>)</label>
+          <label for="cliente_codigo">Cliente Conversys ou código Softdesk/SAP</label>
           <input
             type="text"
             id="cliente_codigo"
             name="cliente_codigo"
             value="{{ cliente_codigo }}"
-            placeholder="ex.: 152"
+            placeholder="ex.: 8 ou 152"
             required
             autocomplete="off"
+            list="softdesk-clientes-list"
           >
+          <datalist id="softdesk-clientes-list">
+            {% for c in softdesk_client_options %}
+            <option
+              value="{{ c.id }}"
+              label="{{ c.nome }} | Softdesk/SAP {{ c.codigo_integracao|default:'—' }} | Helpdesk ID {{ c.helpdesk_id|default:'—' }} / código {{ c.helpdesk_codigo_integracao|default:'—' }} {% if not c.has_hash %}| sem hash{% endif %}"
+            ></option>
+            {% endfor %}
+          </datalist>
         </div>
         <button type="submit" name="action" value="fetch_json" class="run-btn">Executar consulta da API</button>
         <button type="submit" name="action" value="integrate_conversys" class="run-btn secondary">Integração conversys</button>

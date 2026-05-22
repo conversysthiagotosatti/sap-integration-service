@@ -83,13 +83,20 @@ TEMPLATES = [
     }
 ]
 
-STATIC_URL = "/static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+FORCE_SCRIPT_NAME = os.environ.get("FORCE_SCRIPT_NAME", "").strip().rstrip("/") or None
+_PUBLIC_PREFIX = FORCE_SCRIPT_NAME or ""
 
-MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+STATIC_URL = os.environ.get("STATIC_URL") or (
+    f"{_PUBLIC_PREFIX}/static/" if _PUBLIC_PREFIX else "/static/"
+)
+STATIC_ROOT = Path(os.environ.get("STATIC_ROOT", BASE_DIR / "staticfiles"))
 
-LOGIN_REDIRECT_URL = "/admin/"
+MEDIA_URL = os.environ.get("MEDIA_URL") or (
+    f"{_PUBLIC_PREFIX}/media/" if _PUBLIC_PREFIX else "/media/"
+)
+MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT", BASE_DIR / "media"))
+
+LOGIN_REDIRECT_URL = f"{_PUBLIC_PREFIX}/admin/" if _PUBLIC_PREFIX else "/admin/"
 
 DATABASES = {
     "default": {
@@ -153,6 +160,11 @@ REST_FRAMEWORK = {
 }
 
 # JWT validation (issued by main system)
+API_AUTH_REQUIRED = os.environ.get("API_AUTH_REQUIRED", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", SECRET_KEY)
 JWT_ALGORITHM = os.environ.get("JWT_ALGORITHM", "HS256")
 JWT_ISSUER = os.environ.get("JWT_ISSUER", "main-system")
@@ -179,12 +191,12 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 
-CELERY_BEAT_SCHEDULE = {
-    "softdesk-poll-chamados": {
+CELERY_BEAT_SCHEDULE = {}
+if os.environ.get("SOFTDESK_POLL_ENABLED", "false").lower() in ("1", "true", "yes"):
+    CELERY_BEAT_SCHEDULE["softdesk-poll-chamados"] = {
         "task": "softdesk.poll_chamados",
         "schedule": float(os.environ.get("SOFTDESK_POLL_INTERVAL_SECONDS", "60")),
-    },
-}
+    }
 
 # Purchase Invoices: duas tarefas separadas no Beat (busca SAP vs gravação Conversys).
 # Ative com PURCHASE_INVOICE_PERIODIC_SYNC_ENABLED=true e rode ``celery -A core beat`` + worker.
@@ -237,6 +249,7 @@ SOFTDESK_DOSSIE_BASE_URL = os.environ.get(
     "SOFTDESK_DOSSIE_BASE_URL", "https://conversys.soft4.com.br"
 ).strip().rstrip("/")
 SOFTDESK_BASE_URL = os.environ.get("SOFTDESK_BASE_URL", "").strip().rstrip("/") or SOFTDESK_DOSSIE_BASE_URL
+SOFTDESK_DEFAULT_CLIENTE_ID = os.environ.get("SOFTDESK_DEFAULT_CLIENTE_ID", "").strip()
 SOFTDESK_API_TOKEN = os.environ.get("SOFTDESK_API_TOKEN", "").strip()
 SOFTDESK_API_KEY = os.environ.get("SOFTDESK_API_KEY", "").strip()
 # Opcional: hash só para listagem; senão reutiliza SOFTDESK_DOSSIE_HASH_API no client.
@@ -283,6 +296,11 @@ SOFTDESK_SYNC_UI_MAX_PAGES = int(os.environ.get("SOFTDESK_SYNC_UI_MAX_PAGES", "5
 # Painel Softdesk: ciclo automático (dossiê + banco) para todas as linhas da tabela.
 SOFTDESK_SYNC_UI_AUTO_INTERVAL_SECONDS = int(os.environ.get("SOFTDESK_SYNC_UI_AUTO_INTERVAL_SECONDS", "60"))
 SOFTDESK_SYNC_UI_AUTO_FIRST_DELAY_SECONDS = int(os.environ.get("SOFTDESK_SYNC_UI_AUTO_FIRST_DELAY_SECONDS", "3"))
+SOFTDESK_SYNC_UI_AUTO_ENABLED = os.environ.get("SOFTDESK_SYNC_UI_AUTO_ENABLED", "false").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 SOFTDESK_SYNC_UI_BATCH_MAX = int(os.environ.get("SOFTDESK_SYNC_UI_BATCH_MAX", "200"))
 SOFTDESK_SYNC_UI_INTER_DOSSIE_DELAY_MS = int(os.environ.get("SOFTDESK_SYNC_UI_INTER_DOSSIE_DELAY_MS", "200"))
 # Dossie (RetornaDossie) — SOFTDESK_DOSSIE_BASE_URL definido acima junto ao fallback de SOFTDESK_BASE_URL
@@ -396,8 +414,8 @@ SOFTDESK_USUARIOS_PAGE_SIZE = int(os.environ.get("SOFTDESK_USUARIOS_PAGE_SIZE", 
 SOFTDESK_USUARIOS_MAX_PAGES_PER_RUN = int(
     os.environ.get("SOFTDESK_USUARIOS_MAX_PAGES_PER_RUN", str(SOFTDESK_MAX_PAGES_PER_RUN))
 )
-# Nome do parâmetro de filtro de tenant na API de usuários (ex.: company_id, tenant, empresa).
-SOFTDESK_USUARIOS_COMPANY_PARAM = os.environ.get("SOFTDESK_USUARIOS_COMPANY_PARAM", "company_id").strip()
+# Nome do parâmetro de filtro de tenant na API de usuários Soft4.
+SOFTDESK_USUARIOS_COMPANY_PARAM = os.environ.get("SOFTDESK_USUARIOS_COMPANY_PARAM", "cliente").strip()
 # Campos do JSON de usuários Softdesk:
 # - SOFTDESK_USUARIO_ID_FIELDS: campo(s) com ID do usuário Softdesk.
 # - SOFTDESK_USUARIO_MATCH_FIELDS: campo(s) que correspondem ao campo
