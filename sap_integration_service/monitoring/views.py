@@ -42,6 +42,8 @@ from integrations.users_sync import sync_users
 from logs.models import SapIntegrationLog
 from sap_queue.models import SapQueue
 from softdesk_sync.chamados_por_cliente import codigos_from_chamados_payload, sync_chamados_por_lista_dossie
+from softdesk_sync.models import SoftdeskUltimosChamadosRun
+from softdesk_sync.ultimos_chamados_sync import run_ultimos_chamados_sync, ultimos_api_url
 from softdesk_sync.client import SoftdeskAPIClient
 from softdesk_sync.dossie import fetch_dossie
 from softdesk_sync.dossie_sync import sync_chamado_from_dossie
@@ -704,3 +706,102 @@ class SoftdeskDossieFetchView(View):
             sync_result = sync_chamado_from_dossie(codigo, data, cliente_helpdesk_id=cliente_hid)
             data = {**data, "_conversys_sync": sync_result}
         return JsonResponse(data, json_dumps_params={"ensure_ascii": False})
+
+
+def _ultimos_monitor_context() -> dict[str, object]:
+    cliente_codigo = int(getattr(settings, "SOFTDESK_ULTIMOS_CLIENTE_CODIGO", 152) or 152)
+    chd_id = getattr(settings, "SOFTDESK_ULTIMOS_CLIENTE_HELPDESK_ID", None)
+    runs = list(SoftdeskUltimosChamadosRun.objects.all()[:50])
+    latest = runs[0] if runs else None
+    running = SoftdeskUltimosChamadosRun.objects.filter(
+        status=SoftdeskUltimosChamadosRun.Status.RUNNING
+    ).exists()
+    return {
+        "enabled": getattr(settings, "SOFTDESK_ULTIMOS_CHAMADOS_ENABLED", True),
+        "interval_sec": int(getattr(settings, "SOFTDESK_ULTIMOS_INTERVAL_SECONDS", 60)),
+        "cliente_softdesk_codigo": cliente_codigo,
+        "cliente_helpdesk_id": chd_id,
+        "api_url": ultimos_api_url(cliente_codigo),
+        "runs": runs,
+        "latest_run": latest,
+        "running": running,
+        "celery_broker": (getattr(settings, "CELERY_BROKER_URL", "") or "")[:80],
+    }
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class SoftdeskUltimosChamadosMonitorView(TemplateView):
+    """Acompanhamento do ciclo ``RetornaUltimosChamadosCliente`` (Celery Beat + histórico)."""
+
+    template_name = "monitoring/softdesk_ultimos_monitor.html"
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx.update(_ultimos_monitor_context())
+        return ctx
+
+
+class SoftdeskUltimosChamadosStatusJsonView(View):
+    """GET — último ciclo e histórico (auto-refresh da página de acompanhamento)."""
+
+    http_method_names = ["get"]
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        ctx = _ultimos_monitor_context()
+        latest = ctx.get("latest_run")
+        latest_payload = None
+        if latest:
+            latest_payload = {
+                "id": latest.pk,
+                "status": latest.status,
+                "trigger": latest.trigger,
+                "started_at": latest.started_at.isoformat() if latest.started_at else None,
+                "finished_at": latest.finished_at.isoformat() if latest.finished_at else None,
+                "itens_api": latest.itens_api,
+                "chamados_unicos": latest.chamados_unicos,
+                "ok_count": latest.ok_count,
+                "error_count": latest.error_count,
+                "api_error": (latest.api_error or "")[:500],
+                "cliente_helpdesk_id": latest.cliente_helpdesk_id,
+                "results": latest.results_list()[:30],
+            }
+        return JsonResponse(
+            {
+                "ok": True,
+                "enabled": ctx["enabled"],
+                "interval_sec": ctx["interval_sec"],
+                "cliente_softdesk_codigo": ctx["cliente_softdesk_codigo"],
+                "cliente_helpdesk_id": ctx["cliente_helpdesk_id"],
+                "api_url": ctx["api_url"],
+                "running": ctx["running"],
+                "latest": latest_payload,
+            },
+            json_dumps_params={"ensure_ascii": False},
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class SoftdeskUltimosChamadosRunNowView(View):
+    """POST — dispara um ciclo imediato (mesmo fluxo do Beat)."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        payload = _request_json_payload(request)
+        cliente_codigo = payload.get("cliente_codigo") or payload.get("cliente")
+        cod: int | None = None
+        if cliente_codigo is not None and str(cliente_codigo).strip().isdigit():
+            cod = int(str(cliente_codigo).strip())
+        chd_raw = payload.get("cliente_helpdesk_id")
+        chd: int | None = None
+        if chd_raw is not None and str(chd_raw).strip().isdigit():
+            v = int(str(chd_raw).strip())
+            if v > 0:
+                chd = v
+        out = run_ultimos_chamados_sync(
+            cliente_codigo=cod,
+            cliente_helpdesk_id=chd,
+            trigger="api",
+        )
+        status = 200 if out.get("ok") else (409 if out.get("skipped") else 502)
+        return JsonResponse(out, status=status, json_dumps_params={"ensure_ascii": False})

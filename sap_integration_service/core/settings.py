@@ -205,6 +205,15 @@ if _pi_periodic:
         "schedule": _celery_beat_schedule(_pi_interval),
     }
 
+# Últimos chamados Softdesk (RetornaUltimosChamadosCliente) → dossiê → Conversys. Exige worker + beat.
+_ultimos_chamados = os.environ.get("SOFTDESK_ULTIMOS_CHAMADOS_ENABLED", "true").lower() in ("1", "true", "yes")
+_ultimos_interval = max(30.0, float(os.environ.get("SOFTDESK_ULTIMOS_INTERVAL_SECONDS", "60")))
+if _ultimos_chamados:
+    CELERY_BEAT_SCHEDULE["softdesk-sync-ultimos-chamados"] = {
+        "task": "softdesk.sync_ultimos_chamados_cliente",
+        "schedule": _celery_beat_schedule(_ultimos_interval),
+    }
+
 # Cache: LocMem default; set REDIS_CACHE_URL for multi-worker rate limiting + dedup visibility
 _redis_cache = os.environ.get("REDIS_CACHE_URL", "").strip()
 if _redis_cache.startswith("redis://"):
@@ -284,6 +293,17 @@ SOFTDESK_DOSSIE_TIMEOUT_SECONDS = float(os.environ.get("SOFTDESK_DOSSIE_TIMEOUT_
 # Autenticação da API dossiê (Soft4): header hash-api (mesmo valor do Postman)
 SOFTDESK_DOSSIE_HASH_API = os.environ.get("SOFTDESK_DOSSIE_HASH_API", "").strip()
 SOFTDESK_DOSSIE_BEARER_TOKEN = os.environ.get("SOFTDESK_DOSSIE_BEARER_TOKEN", "").strip()
+# RetornaUltimosChamadosCliente — parâmetro ``cliente`` na API Softdesk (ex.: 152).
+SOFTDESK_ULTIMOS_CHAMADOS_ENABLED = os.environ.get("SOFTDESK_ULTIMOS_CHAMADOS_ENABLED", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+SOFTDESK_ULTIMOS_INTERVAL_SECONDS = float(os.environ.get("SOFTDESK_ULTIMOS_INTERVAL_SECONDS", "60"))
+SOFTDESK_ULTIMOS_CLIENTE_CODIGO = int(os.environ.get("SOFTDESK_ULTIMOS_CLIENTE_CODIGO", "152") or "152")
+_ultimos_chd = (os.environ.get("SOFTDESK_ULTIMOS_CLIENTE_HELPDESK_ID") or "").strip()
+SOFTDESK_ULTIMOS_CLIENTE_HELPDESK_ID = int(_ultimos_chd) if _ultimos_chd.isdigit() else None
+SOFTDESK_ULTIMOS_INTER_DOSSIE_DELAY_MS = int(os.environ.get("SOFTDESK_ULTIMOS_INTER_DOSSIE_DELAY_MS", "200"))
 
 # API de chamados do backend Conversys (C:\projetos\ambiente-conversys\historico_clientes_backend)
 # Ex.: CONVERSYS_API_BASE_URL=http://127.0.0.1:8000  — sem /api no final; rota padrão api/helpdesk/chamados/

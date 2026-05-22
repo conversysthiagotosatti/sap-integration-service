@@ -21,6 +21,18 @@ from softdesk_sync.dossie_sync import sync_chamado_from_dossie
 logger = logging.getLogger(__name__)
 
 
+def codigo_para_dossie(item: dict[str, Any]) -> str:
+    """Identificador para ``RetornaDossie``: prioriza ``id``, depois ``codigo``."""
+    for key in ("id", "codigo"):
+        v = item.get(key)
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s:
+            return s
+    return ""
+
+
 def parse_codigos_chamados_lista(text: str) -> tuple[list[str], dict[str, int]]:
     """
     Separa por vírgula (e quebras de linha), ``strip``, ignora vazios e remove duplicatas

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Últimos chamados Softdesk — acompanhamento</title>
+  <style>
+    :root { --bg: #0f1419; --card: #1a2332; --text: #e7ecf3; --muted: #8b9cb3; --accent: #3d8bfd; --ok: #3fb950; --warn: #d29922; --err: #f85149; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, Segoe UI, Roboto, sans-serif; margin: 0; background: var(--bg); color: var(--text); line-height: 1.45; }
+    header { padding: 1.25rem 1.5rem; border-bottom: 1px solid #2d3a4d; display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; justify-content: space-between; }
+    h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+    nav a { color: var(--accent); text-decoration: none; margin-right: 1rem; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 1.25rem 1.5rem 2rem; max-width: 1200px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid #2d3a4d; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; font-size: 0.875rem; }
+    .card h2 { margin: 0 0 0.65rem; font-size: 1rem; color: var(--muted); font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; }
+    .stat strong { display: block; color: var(--text); font-size: 1.1rem; }
+    .stat span { color: var(--muted); font-size: 0.75rem; }
+    .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; word-break: break-all; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .err { color: var(--err); }
+    .badge { display: inline-block; padding: 0.15rem 0.45rem; border-radius: 4px; font-size: 0.7rem; font-weight: 600; text-transform: uppercase; }
+    .badge.success { background: rgba(63,185,80,0.2); color: var(--ok); }
+    .badge.partial { background: rgba(210,153,34,0.2); color: var(--warn); }
+    .badge.error { background: rgba(248,81,73,0.2); color: var(--err); }
+    .badge.running { background: rgba(61,139,253,0.2); color: var(--accent); }
+    button.sync-btn { padding: 0.45rem 0.9rem; border-radius: 6px; border: none; background: var(--accent); color: #fff; font-size: 0.8125rem; font-weight: 500; cursor: pointer; }
+    button.sync-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+    th, td { padding: 0.55rem 0.65rem; text-align: left; border-bottom: 1px solid #2d3a4d; }
+    th { color: var(--muted); font-weight: 500; }
+    .table-wrap { overflow-x: auto; }
+    #live-status { margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  {% csrf_token %}
+  <header>
+    <h1>Últimos chamados Softdesk</h1>
+    <nav>
+      <a href="{% url 'integration-dashboard' %}">Painel SAP</a>
+      <a href="{% url 'softdesk-sync-dashboard' %}">Softdesk (manual)</a>
+      <a href="{% url 'softdesk-ultimos-chamados-monitor' %}">Últimos chamados</a>
+      <a href="/admin/">Admin</a>
+    </nav>
+  </header>
+  <main>
+    <div class="card">
+      <h2>Configuração</h2>
+      <p class="mono" style="margin:0 0 0.5rem;">API: <a href="{{ api_url }}" target="_blank" rel="noopener" style="color:var(--accent)">{{ api_url }}</a></p>
+      <div class="grid">
+        <div class="stat"><strong>{% if enabled %}Ativo{% else %}Desligado{% endif %}</strong><span>Celery Beat (SOFTDESK_ULTIMOS_CHAMADOS_ENABLED)</span></div>
+        <div class="stat"><strong>{{ interval_sec }}s</strong><span>Intervalo (SOFTDESK_ULTIMOS_INTERVAL_SECONDS)</span></div>
+        <div class="stat"><strong>{{ cliente_softdesk_codigo }}</strong><span>Cliente Softdesk (parâmetro ``cliente``)</span></div>
+        <div class="stat"><strong>{% if cliente_helpdesk_id %}{{ cliente_helpdesk_id }}{% else %}auto{% endif %}</strong><span>cliente_helpdesk_id no Conversys</span></div>
+      </div>
+      <p style="margin:0.75rem 0 0;color:var(--muted);font-size:0.8rem;">
+        A cada ciclo: lista os últimos chamados na API → <span class="mono">RetornaDossie</span> por código → grava em
+        <span class="mono">helpdesk_chamado</span>. Exige <strong>Redis + Celery worker + Celery beat</strong>
+        (<span class="mono">{{ celery_broker }}</span>).
+      </p>
+      <p style="margin:0.5rem 0 0;">
+        <button type="button" class="sync-btn" id="btn-run-now">Executar ciclo agora</button>
+        <span id="run-now-msg" class="mono" style="margin-left:0.75rem;"></span>
+      </p>
+      <p id="live-status" class="mono" aria-live="polite"></p>
+    </div>
+
+    {% if latest_run %}
+    <div class="card">
+      <h2>Último ciclo (#{{ latest_run.id }})</h2>
+      <p>
+        <span class="badge {{ latest_run.status }}">{{ latest_run.get_status_display }}</span>
+        · {{ latest_run.trigger }} ·
+        {{ latest_run.started_at|date:"d/m/Y H:i:s" }}
+        {% if latest_run.finished_at %}→ {{ latest_run.finished_at|date:"H:i:s" }}{% endif %}
+      </p>
+      <div class="grid">
+        <div class="stat"><strong>{{ latest_run.itens_api }}</strong><span>Itens na API</span></div>
+        <div class="stat"><strong>{{ latest_run.chamados_unicos }}</strong><span>Códigos únicos</span></div>
+        <div class="stat"><strong class="ok">{{ latest_run.ok_count }}</strong><span>OK</span></div>
+        <div class="stat"><strong class="err">{{ latest_run.error_count }}</strong><span>Erros</span></div>
+        <div class="stat"><strong>{{ latest_run.cliente_helpdesk_id|default:"—" }}</strong><span>cliente_helpdesk_id ({{ latest_run.cliente_helpdesk_origem }})</span></div>
+      </div>
+      {% if latest_run.api_error %}
+      <p class="err mono">{{ latest_run.api_error }}</p>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <h2>Histórico de ciclos</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Status</th>
+              <th>Início</th>
+              <th>API</th>
+              <th>Únicos</th>
+              <th>OK</th>
+              <th>Erro</th>
+              <th>CHD</th>
+            </tr>
+          </thead>
+          <tbody id="runs-tbody">
+            {% for r in runs %}
+            <tr>
+              <td>{{ r.id }}</td>
+              <td><span class="badge {{ r.status }}">{{ r.get_status_display }}</span></td>
+              <td>{{ r.started_at|date:"d/m H:i:s" }}</td>
+              <td>{{ r.itens_api }}</td>
+              <td>{{ r.chamados_unicos }}</td>
+              <td class="ok">{{ r.ok_count }}</td>
+              <td class="{% if r.error_count %}err{% endif %}">{{ r.error_count }}</td>
+              <td>{{ r.cliente_helpdesk_id|default:"—" }}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="8">Nenhum ciclo registrado ainda. Use «Executar ciclo agora» ou aguarde o Beat.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+  <script>
+    (function () {
+      const statusUrl = "{% url 'softdesk-api-ultimos-chamados-status' %}";
+      const runUrl = "{% url 'softdesk-api-ultimos-chamados-run' %}";
+      const refreshMs = Math.max(15000, {{ interval_sec }} * 1000 / 2);
+      const live = document.getElementById("live-status");
+      const btn = document.getElementById("btn-run-now");
+      const runMsg = document.getElementById("run-now-msg");
+
+      function getCsrf() {
+        const inp = document.querySelector("[name=csrfmiddlewaretoken]");
+        return inp ? inp.value : "";
+      }
+
+      async function refreshStatus() {
+        try {
+          const r = await fetch(statusUrl, { headers: { Accept: "application/json" } });
+          const j = await r.json();
+          if (j.running) {
+            live.innerHTML = '<span class="warn">Ciclo em execução…</span>';
+          } else if (j.latest) {
+            const L = j.latest;
+            live.innerHTML = "Último: #" + L.id + " " + L.status + " — " + L.ok_count + " ok, " + L.error_count + " erro(s), " + L.chamados_unicos + " chamado(s).";
+          } else {
+            live.textContent = "Aguardando primeiro ciclo…";
+          }
+        } catch (e) {
+          live.textContent = "Falha ao atualizar status: " + e;
+        }
+      }
+
+      if (btn) {
+        btn.addEventListener("click", async function () {
+          btn.disabled = true;
+          runMsg.textContent = "Executando…";
+          try {
+            const r = await fetch(runUrl, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+                "X-CSRFToken": getCsrf(),
+              },
+              body: "{}",
+            });
+            const j = await r.json();
+            if (j.skipped) {
+              runMsg.className = "mono warn";
+              runMsg.textContent = j.detail || "Ciclo já em andamento.";
+            } else if (j.ok) {
+              runMsg.className = "mono ok";
+              runMsg.textContent = "OK: " + (j.ok_count || 0) + " integrados, " + (j.error_count || 0) + " erro(s). Recarregando…";
+              setTimeout(function () { location.reload(); }, 1200);
+            } else {
+              runMsg.className = "mono err";
+              runMsg.textContent = j.detail || "Falha no ciclo.";
+            }
+          } catch (e) {
+            runMsg.className = "mono err";
+            runMsg.textContent = String(e);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      }
+
+      refreshStatus();
+      setInterval(refreshStatus, refreshMs);
+    })();
+  </script>
+</body>
+</html>

@@ -41,6 +41,21 @@ urlpatterns = [
     ),
     path("softdesk/", views.SoftdeskSyncDashboardView.as_view(), name="softdesk-sync-dashboard"),
     path(
+        "softdesk/ultimos-chamados/",
+        views.SoftdeskUltimosChamadosMonitorView.as_view(),
+        name="softdesk-ultimos-chamados-monitor",
+    ),
+    path(
+        "softdesk/api/ultimos-chamados/status/",
+        views.SoftdeskUltimosChamadosStatusJsonView.as_view(),
+        name="softdesk-api-ultimos-chamados-status",
+    ),
+    path(
+        "softdesk/api/ultimos-chamados/run/",
+        views.SoftdeskUltimosChamadosRunNowView.as_view(),
+        name="softdesk-api-ultimos-chamados-run",
+    ),
+    path(
         "softdesk/users-validation/",
         views.SoftdeskUsersValidationView.as_view(),
         name="softdesk-users-validation",

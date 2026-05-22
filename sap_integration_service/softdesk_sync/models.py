@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from django.db import models
 
 
@@ -48,3 +50,56 @@ class SoftdeskChamadoState(models.Model):
 
     def __str__(self) -> str:
         return f"Chamado {self.external_id}"
+
+
+class SoftdeskUltimosChamadosRun(models.Model):
+    """Histórico de cada ciclo ``RetornaUltimosChamadosCliente`` + integração por dossiê."""
+
+    class Status(models.TextChoices):
+        RUNNING = "running", "Em execução"
+        SUCCESS = "success", "Sucesso"
+        PARTIAL = "partial", "Parcial"
+        ERROR = "error", "Erro"
+
+    class Trigger(models.TextChoices):
+        CELERY = "celery", "Celery Beat"
+        MANUAL = "manual", "Manual"
+        API = "api", "API"
+
+    trigger = models.CharField(max_length=32, default=Trigger.CELERY)
+    cliente_softdesk_codigo = models.PositiveIntegerField(db_index=True)
+    cliente_helpdesk_id = models.PositiveIntegerField(null=True, blank=True)
+    cliente_helpdesk_origem = models.CharField(max_length=32, blank=True, default="")
+    api_url = models.CharField(max_length=512, blank=True, default="")
+    itens_api = models.PositiveIntegerField(default=0)
+    chamados_unicos = models.PositiveIntegerField(default=0)
+    ok_count = models.PositiveIntegerField(default=0)
+    error_count = models.PositiveIntegerField(default=0)
+    api_error = models.TextField(blank=True, default="")
+    results_json = models.TextField(blank=True, default="")
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.RUNNING,
+        db_index=True,
+    )
+    started_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-started_at",)
+        verbose_name = "Ciclo últimos chamados Softdesk"
+        verbose_name_plural = "Ciclos últimos chamados Softdesk"
+
+    def __str__(self) -> str:
+        return f"Ultimos #{self.pk} cliente={self.cliente_softdesk_codigo} ({self.status})"
+
+    def results_list(self) -> list[dict]:
+        if not self.results_json:
+            return []
+        try:
+            data = json.loads(self.results_json)
+            return data if isinstance(data, list) else []
+        except (ValueError, TypeError):
+            return []
