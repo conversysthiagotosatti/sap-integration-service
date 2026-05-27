@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import json
 
+from django.conf import settings
 from django.http import JsonResponse
 from rest_framework.exceptions import AuthenticationFailed
 
-from .authentication import principal_from_claims, validate_token
+from .authentication import ServicePrincipal, principal_from_claims, validate_token
 
 
 class JWTAuthenticationMiddleware:
@@ -25,9 +26,19 @@ class JWTAuthenticationMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        path = request.path or ""
+        path = request.path_info or request.path or ""
 
         if path in self.EXACT_PATHS or any(path.startswith(p) for p in self.PREFIX_EXEMPT):
+            return self.get_response(request)
+
+        if not settings.API_AUTH_REQUIRED:
+            request.user = ServicePrincipal(
+                user_id="anonymous",
+                company_id="",
+                claims={"auth_disabled": True},
+            )
+            request.auth = None
+            request.jwt_claims = {"auth_disabled": True}
             return self.get_response(request)
 
         auth_header = request.META.get("HTTP_AUTHORIZATION", "")

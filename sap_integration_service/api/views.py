@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from rest_framework import status
@@ -20,10 +21,22 @@ from .serializers import SapIntegrationLogSerializer, SapQueueSerializer, SapSen
 logger = logging.getLogger(__name__)
 
 
-def _principal(request) -> ServicePrincipal:
+def _principal(request, *, company_id: str = "") -> ServicePrincipal:
     user = request.user
     if not isinstance(user, ServicePrincipal):
+        if not settings.API_AUTH_REQUIRED:
+            return ServicePrincipal(
+                user_id="anonymous",
+                company_id=str(company_id or ""),
+                claims={"auth_disabled": True},
+            )
         raise AssertionError("Expected authenticated ServicePrincipal.")
+    if not user.company_id and company_id and not settings.API_AUTH_REQUIRED:
+        return ServicePrincipal(
+            user_id=user.user_id,
+            company_id=str(company_id),
+            claims=user.claims,
+        )
     return user
 
 
@@ -57,9 +70,19 @@ class SapSendView(JWTAPIView):
         ser = SapSendSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        principal = _principal(request)
+        payload_company_id = str(data["payload"].get("company_id") or "").strip()
+        principal = _principal(request, company_id=payload_company_id)
 
-        if str(data["payload"].get("company_id") or "") not in ("", str(principal.company_id)):
+        if not settings.API_AUTH_REQUIRED and not principal.company_id:
+            return Response(
+                {
+                    "detail": "payload.company_id is required while API authentication is disabled.",
+                    "code": "company_id_required",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if settings.API_AUTH_REQUIRED and payload_company_id not in ("", str(principal.company_id)):
             return Response(
                 {"detail": "payload.company_id must match token company_id.", "code": "company_mismatch"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -124,17 +147,25 @@ class SapSendView(JWTAPIView):
 
 class SapLogListView(JWTAPIView):
     def get(self, request, *args, **kwargs):
-        principal = _principal(request)
-        qs = SapIntegrationLog.objects.filter(company_id=principal.company_id).order_by("-created_at")[:200]
+        requested_company_id = str(request.query_params.get("company_id") or "").strip()
+        principal = _principal(request, company_id=requested_company_id)
+        qs = SapIntegrationLog.objects.order_by("-created_at")
+        if settings.API_AUTH_REQUIRED or principal.company_id:
+            qs = qs.filter(company_id=principal.company_id)
+        qs = qs[:200]
         data = [SapIntegrationLogSerializer(instance=o).data for o in qs]
         return Response(data)
 
 
 class SapLogDetailView(JWTAPIView):
     def get(self, request, log_id: int, *args, **kwargs):
-        principal = _principal(request)
+        requested_company_id = str(request.query_params.get("company_id") or "").strip()
+        principal = _principal(request, company_id=requested_company_id)
         try:
-            obj = SapIntegrationLog.objects.get(id=log_id, company_id=principal.company_id)
+            qs = SapIntegrationLog.objects
+            if settings.API_AUTH_REQUIRED or principal.company_id:
+                qs = qs.filter(company_id=principal.company_id)
+            obj = qs.get(id=log_id)
         except SapIntegrationLog.DoesNotExist:
             return Response({"detail": "Not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(SapIntegrationLogSerializer(instance=obj).data)
@@ -142,7 +173,11 @@ class SapLogDetailView(JWTAPIView):
 
 class SapQueueListView(JWTAPIView):
     def get(self, request, *args, **kwargs):
-        principal = _principal(request)
-        qs = SapQueue.objects.filter(company_id=principal.company_id).order_by("-created_at")[:200]
+        requested_company_id = str(request.query_params.get("company_id") or "").strip()
+        principal = _principal(request, company_id=requested_company_id)
+        qs = SapQueue.objects.order_by("-created_at")
+        if settings.API_AUTH_REQUIRED or principal.company_id:
+            qs = qs.filter(company_id=principal.company_id)
+        qs = qs[:200]
         data = [SapQueueSerializer(instance=o).data for o in qs]
         return Response(data)

@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.core.paginator import InvalidPage, Paginator
+from django.db import connections
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -48,10 +49,61 @@ from softdesk_sync.client import SoftdeskAPIClient
 from softdesk_sync.dossie import fetch_dossie
 from softdesk_sync.dossie_sync import sync_chamado_from_dossie
 from softdesk_sync.sync_dashboard import load_sync_table_chamados
+from softdesk_sync.tenant_config import resolve_softdesk_tenant, softdesk_cliente_codigo
 
 logger = logging.getLogger(__name__)
 
 PURCHASE_IMPORTS_PER_PAGE = 20
+
+
+def _softdesk_client_options(limit: int = 300) -> list[dict[str, object]]:
+    if "conversys" not in settings.DATABASES:
+        return []
+    try:
+        with connections["conversys"].cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    c.id,
+                    c.nome,
+                    c.codigo_integracao,
+                    hp.id AS helpdesk_id,
+                    hp.codigo_integracao AS helpdesk_codigo_integracao,
+                    COALESCE(hp.nome_fantasia, hp.razao_social) AS helpdesk_nome,
+                    CASE WHEN ph.valor IS NULL OR ph.valor = '' THEN false ELSE true END AS has_hash
+                FROM clientes_cliente c
+                LEFT JOIN parametro_parametrocliente ph
+                  ON ph.cliente_id = c.id AND ph.nome = 'SOFTDESK_HASH_API'
+                LEFT JOIN LATERAL (
+                    SELECT h.id, h.razao_social, h.nome_fantasia, h.codigo_integracao
+                    FROM helpdesk_clientehelpdesk h
+                    WHERE h.cliente_conversys_id = c.id
+                       OR (c.codigo_integracao IS NOT NULL AND h.codigo_integracao::text = c.codigo_integracao::text)
+                    ORDER BY CASE WHEN c.codigo_integracao IS NOT NULL AND h.codigo_integracao::text = c.codigo_integracao::text THEN 0 ELSE 1 END, h.id
+                    LIMIT 1
+                ) hp ON true
+                ORDER BY c.nome
+                LIMIT %s
+                """,
+                [limit],
+            )
+            out = []
+            for cid, nome, codigo, hid, hcodigo, hnome, has_hash in cursor.fetchall():
+                out.append(
+                    {
+                        "id": cid,
+                        "nome": nome or "",
+                        "codigo_integracao": codigo or "",
+                        "helpdesk_id": hid,
+                        "helpdesk_codigo_integracao": hcodigo or "",
+                        "helpdesk_nome": hnome or "",
+                        "has_hash": bool(has_hash),
+                    }
+                )
+            return out
+    except Exception:
+        logger.exception("softdesk.client_options_failed")
+        return []
 
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
@@ -288,6 +340,7 @@ class SoftdeskUsersValidationView(TemplateView):
             "import_email_user_lookup_error": "",
             "import_email_users_table_qualified": "",
             "import_profile_sync_output": import_profile_sync_output,
+            "softdesk_client_options": _softdesk_client_options(),
             **profile_frame,
         }
         if softdesk_usuario_import_stats is not None:
@@ -303,7 +356,7 @@ class SoftdeskUsersValidationView(TemplateView):
         return render(request, self.template_name, ctx)
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        cliente_codigo = (request.GET.get("cliente") or "").strip()
+        cliente_codigo = softdesk_cliente_codigo((request.GET.get("cliente") or "").strip())
         return self._render(
             request,
             json_output="",
@@ -312,7 +365,7 @@ class SoftdeskUsersValidationView(TemplateView):
 
     def post(self, request: HttpRequest) -> HttpResponse:
         client = SoftdeskAPIClient()
-        cliente_codigo = (request.POST.get("cliente_codigo") or "").strip()
+        cliente_codigo = softdesk_cliente_codigo((request.POST.get("cliente_codigo") or "").strip())
         action = (request.POST.get("action") or "fetch_json").strip()
         if not cliente_codigo:
             return self._render(
@@ -493,12 +546,17 @@ class SoftdeskSyncDashboardView(TemplateView):
         ctx["chamados"] = rows
         ctx["load_error"] = err
         ctx["softdesk_company_id"] = (self.request.GET.get("company_id") or "").strip()
+        ctx["softdesk_selected_cliente_id"] = (
+            self.request.GET.get("cliente_id") or getattr(settings, "SOFTDESK_DEFAULT_CLIENTE_ID", "")
+        ).strip()
+        ctx["softdesk_client_options"] = _softdesk_client_options()
         ctx["softdesk_auto_interval_sec"] = max(
             15, int(getattr(settings, "SOFTDESK_SYNC_UI_AUTO_INTERVAL_SECONDS", "60"))
         )
         ctx["softdesk_auto_first_delay_sec"] = max(
             0, int(getattr(settings, "SOFTDESK_SYNC_UI_AUTO_FIRST_DELAY_SECONDS", "3"))
         )
+        ctx["softdesk_auto_enabled"] = bool(getattr(settings, "SOFTDESK_SYNC_UI_AUTO_ENABLED", False))
         return ctx
 
 
@@ -516,6 +574,28 @@ def _request_json_payload(request: HttpRequest) -> dict[str, object]:
     except (ValueError, UnicodeDecodeError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _resolve_cliente_helpdesk_id_from_cliente(
+    cliente_id: int | None,
+    *,
+    explicit_cliente_helpdesk_id: int | None = None,
+) -> tuple[int | None, dict[str, object] | None, str | None]:
+    """
+    O painel recebe ``clientes_cliente.id``. O dossiê grava em ``helpdesk_chamado.cliente_helpdesk_id``,
+    então resolvemos o vínculo para ``helpdesk_clientehelpdesk.id``.
+    """
+    if explicit_cliente_helpdesk_id:
+        return explicit_cliente_helpdesk_id, {"mode": "explicit_cliente_helpdesk_id"}, None
+    if not cliente_id:
+        return None, None, None
+    tenant = resolve_softdesk_tenant(cliente_id)
+    if not tenant:
+        return None, None, f"clientes_cliente.id={cliente_id} não existe."
+    meta = tenant.as_dict()
+    if not tenant.cliente_helpdesk_id:
+        return None, meta, f"Não há helpdesk_clientehelpdesk vinculado ao cliente Conversys {cliente_id}."
+    return tenant.cliente_helpdesk_id, meta, None
 
 
 class SoftdeskChamadosJsonView(View):
@@ -560,7 +640,7 @@ class SoftdeskSyncCycleView(View):
             if not codigo:
                 continue
             try:
-                data = fetch_dossie(codigo)
+                data = fetch_dossie(codigo, cliente=company_id)
                 sync_result = sync_chamado_from_dossie(codigo, data)
                 ok = bool(sync_result.get("ok"))
                 if ok:
@@ -631,8 +711,8 @@ class SoftdeskSyncCycleView(View):
 @method_decorator(csrf_protect, name="dispatch")
 class SoftdeskChamadosDossieListSyncView(View):
     """
-    POST JSON: ``{"chamados": "40675, 40676"}`` ou lista; opcional ``cliente_helpdesk_id`` (ou ``cliente_id``)
-    — PK em ``helpdesk_clientehelpdesk`` gravado em cada chamado sincronizado.
+    POST JSON: ``{"chamados": "40675, 40676"}`` ou lista; opcional ``cliente_id``
+    — ``clientes_cliente.id`` resolvido para ``helpdesk_clientehelpdesk`` antes de gravar.
     """
 
     http_method_names = ["post"]
@@ -652,39 +732,59 @@ class SoftdeskChamadosDossieListSyncView(View):
                 status=400,
                 json_dumps_params={"ensure_ascii": False},
             )
-        cliente_hid: int | None = None
-        raw_ch = payload.get("cliente_helpdesk_id")
-        if raw_ch is None or raw_ch == "":
-            raw_ch = payload.get("cliente_id")
-        if raw_ch is not None and str(raw_ch).strip() != "":
-            s = str(raw_ch).strip()
+        cliente_id: int | None = None
+        raw_cliente = payload.get("cliente_id")
+        if raw_cliente is not None and str(raw_cliente).strip() != "":
+            s = str(raw_cliente).strip()
             if not s.isdigit():
                 return JsonResponse(
                     {
-                        "detail": "cliente_helpdesk_id deve ser numérico (inteiro positivo) quando informado.",
+                        "detail": "cliente_id deve ser numérico (inteiro positivo) quando informado.",
                         "parse": parse_stats,
                     },
                     status=400,
                     json_dumps_params={"ensure_ascii": False},
                 )
-            cliente_hid = int(s)
-            if cliente_hid <= 0:
+            cliente_id = int(s)
+            if cliente_id <= 0:
                 return JsonResponse(
                     {
-                        "detail": "cliente_helpdesk_id deve ser um inteiro positivo.",
+                        "detail": "cliente_id deve ser um inteiro positivo.",
                         "parse": parse_stats,
                     },
                     status=400,
                     json_dumps_params={"ensure_ascii": False},
                 )
+        explicit_hid: int | None = None
+        raw_ch = payload.get("cliente_helpdesk_id")
+        if raw_ch is not None and str(raw_ch).strip() != "":
+            s = str(raw_ch).strip()
+            if s.isdigit() and int(s) > 0:
+                explicit_hid = int(s)
+        cliente_hid, cliente_meta, cliente_err = _resolve_cliente_helpdesk_id_from_cliente(
+            cliente_id,
+            explicit_cliente_helpdesk_id=explicit_hid,
+        )
+        if cliente_err:
+            return JsonResponse(
+                {"detail": cliente_err, "cliente": cliente_meta, "parse": parse_stats},
+                status=400,
+                json_dumps_params={"ensure_ascii": False},
+            )
         delay_ms = max(0, int(getattr(settings, "SOFTDESK_SYNC_UI_INTER_DOSSIE_DELAY_MS", "0")))
-        out = sync_chamados_por_lista_dossie(codigos, delay_ms=delay_ms, cliente_helpdesk_id=cliente_hid)
+        out = sync_chamados_por_lista_dossie(
+            codigos,
+            delay_ms=delay_ms,
+            cliente_helpdesk_id=cliente_hid,
+            cliente=cliente_id,
+        )
         out["parse"] = parse_stats
+        out["cliente"] = cliente_meta
         return JsonResponse(out, json_dumps_params={"ensure_ascii": False})
 
 
 class SoftdeskDossieFetchView(View):
-    """GET ?codigo= — proxy do dossiê; opcional ``cliente_helpdesk_id`` (ou ``cliente_id``) para gravar no chamado."""
+    """GET ?codigo= — proxy do dossiê; opcional ``cliente_id`` (Conversys) para gravar no chamado."""
 
     http_method_names = ["get"]
 
@@ -692,19 +792,23 @@ class SoftdeskDossieFetchView(View):
         codigo = (request.GET.get("codigo") or "").strip()
         if not codigo:
             return JsonResponse({"detail": "Parâmetro codigo é obrigatório."}, status=400)
-        ch_raw = (request.GET.get("cliente_helpdesk_id") or request.GET.get("cliente_id") or "").strip()
-        cliente_hid: int | None = None
-        if ch_raw.isdigit():
-            v = int(ch_raw)
-            if v > 0:
-                cliente_hid = v
+        cliente_raw = (request.GET.get("cliente_id") or "").strip()
+        cliente_id = int(cliente_raw) if cliente_raw.isdigit() and int(cliente_raw) > 0 else None
+        ch_raw = (request.GET.get("cliente_helpdesk_id") or "").strip()
+        explicit_hid = int(ch_raw) if ch_raw.isdigit() and int(ch_raw) > 0 else None
+        cliente_hid, cliente_meta, cliente_err = _resolve_cliente_helpdesk_id_from_cliente(
+            cliente_id,
+            explicit_cliente_helpdesk_id=explicit_hid,
+        )
+        if cliente_err:
+            return JsonResponse({"detail": cliente_err, "cliente": cliente_meta}, status=400)
         try:
-            data = fetch_dossie(codigo)
+            data = fetch_dossie(codigo, cliente=cliente_id)
         except RuntimeError as exc:
             return JsonResponse({"detail": str(exc)}, status=502)
         if isinstance(data, dict):
             sync_result = sync_chamado_from_dossie(codigo, data, cliente_helpdesk_id=cliente_hid)
-            data = {**data, "_conversys_sync": sync_result}
+            data = {**data, "_conversys_sync": sync_result, "_cliente": cliente_meta}
         return JsonResponse(data, json_dumps_params={"ensure_ascii": False})
 
 

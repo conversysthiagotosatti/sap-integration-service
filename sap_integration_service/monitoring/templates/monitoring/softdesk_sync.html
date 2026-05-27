@@ -109,14 +109,22 @@
           <textarea id="softdesk-chamados-csv" class="chamados-csv-input" rows="3" placeholder="Ex.: 40675, 40676, 40701" autocomplete="off"></textarea>
         </div>
         <div class="field-cliente">
-          <label for="softdesk-cliente-helpdesk-id">ID cliente helpdesk (Conversys)</label>
-          <input type="text" id="softdesk-cliente-helpdesk-id" class="cliente-helpdesk-id-input" inputmode="numeric" placeholder="Opcional" autocomplete="off" />
+          <label for="softdesk-cliente-id">ID cliente Conversys</label>
+          <input type="text" id="softdesk-cliente-id" class="cliente-helpdesk-id-input" inputmode="numeric" placeholder="Ex.: 8" autocomplete="off" list="softdesk-clientes-list" value="{{ softdesk_selected_cliente_id }}" />
+          <datalist id="softdesk-clientes-list">
+            {% for c in softdesk_client_options %}
+            <option
+              value="{{ c.id }}"
+              label="{{ c.nome }} | Softdesk/SAP {{ c.codigo_integracao|default:'—' }} | Helpdesk ID {{ c.helpdesk_id|default:'—' }} / código {{ c.helpdesk_codigo_integracao|default:'—' }} {% if not c.has_hash %}| sem hash{% endif %}"
+            ></option>
+            {% endfor %}
+          </datalist>
         </div>
         <div style="align-self:flex-end;">
           <button type="button" class="sync-btn" id="btn-sync-chamados-dossie">Sincronizar por dossiê</button>
         </div>
       </div>
-      <p class="small" style="margin:0 0 0.35rem;">Duplicatas na caixa de texto são descartadas antes das chamadas à API. O ID do cliente (PK <span class="mono">helpdesk_clientehelpdesk</span>) é aplicado em todos os chamados da lista quando preenchido. Resposta inclui <span class="mono">parse.duplicados_ignorados</span>.</p>
+      <p class="small" style="margin:0 0 0.35rem;">Duplicatas na caixa de texto são descartadas antes das chamadas à API. O ID do cliente vem de <span class="mono">clientes_cliente.id</span>; o sistema resolve automaticamente código Softdesk/SAP, <span class="mono">hash-api</span> e cliente helpdesk antes de gravar. Ex.: cliente <span class="mono">8</span> → Softdesk/SAP <span class="mono">152</span> → Helpdesk ID <span class="mono">40</span> / código <span class="mono">152</span>. Resposta inclui <span class="mono">parse.duplicados_ignorados</span>.</p>
       <p class="small" id="dossie-lista-sync-status" aria-live="polite"></p>
     </div>
 
@@ -201,7 +209,7 @@
       const autoUsers = document.getElementById("auto-users");
       const btnPause = document.getElementById("btn-pause");
       const taChamados = document.getElementById("softdesk-chamados-csv");
-      const inpClienteHelpdeskId = document.getElementById("softdesk-cliente-helpdesk-id");
+      const inpClienteId = document.getElementById("softdesk-cliente-id");
       const btnDossieLista = document.getElementById("btn-sync-chamados-dossie");
       const dossieListaStatus = document.getElementById("dossie-lista-sync-status");
 
@@ -245,9 +253,9 @@
       }
 
       function dossieQueryExtras() {
-        var cid = inpClienteHelpdeskId && inpClienteHelpdeskId.value ? inpClienteHelpdeskId.value.trim() : "";
+        var cid = inpClienteId && inpClienteId.value ? inpClienteId.value.trim() : "";
         if (cid && /^\d+$/.test(cid) && parseInt(cid, 10) > 0) {
-          return "&cliente_helpdesk_id=" + encodeURIComponent(cid);
+          return "&cliente_id=" + encodeURIComponent(cid);
         }
         return "";
       }
@@ -371,7 +379,13 @@
       }
 
       bindSyncButtons();
+      {% if softdesk_auto_enabled %}
       autoState.textContent = "primeiro ciclo em " + Math.round(firstDelayMs / 1000) + "s, depois a cada " + Math.round(intervalMs / 1000) + "s";
+      {% else %}
+      paused = true;
+      btnPause.textContent = "Retomar";
+      autoState.textContent = "automático desativado";
+      {% endif %}
 
       if (btnDossieLista && taChamados && dossieListaStatus) {
         btnDossieLista.addEventListener("click", async function () {
@@ -386,9 +400,9 @@
           dossieListaStatus.textContent = "Sincronizando…";
           try {
             var body = { chamados: v };
-            var cid = (inpClienteHelpdeskId && inpClienteHelpdeskId.value) ? inpClienteHelpdeskId.value.trim() : "";
+            var cid = (inpClienteId && inpClienteId.value) ? inpClienteId.value.trim() : "";
             if (cid && /^\d+$/.test(cid) && parseInt(cid, 10) > 0) {
-              body.cliente_helpdesk_id = cid;
+              body.cliente_id = cid;
             }
             var r = await fetch(syncChamadosDossieUrl, {
               method: "POST",
@@ -409,14 +423,16 @@
             }
             var p = j.parse || {};
             var dup = p.duplicados_ignorados != null ? p.duplicados_ignorados : 0;
-            var ch = j.cliente_helpdesk_id != null ? j.cliente_helpdesk_id : "—";
+            var ch = j.cliente && j.cliente.cliente_helpdesk_id != null ? j.cliente.cliente_helpdesk_id : "—";
             dossieListaStatus.className = "small ok";
             dossieListaStatus.textContent =
-              "Cliente helpdesk: " + esc(String(ch)) + ". Únicos: " + (p.unicos != null ? p.unicos : (j.chamados_processados || 0)) +
+              "Cliente helpdesk resolvido: " + esc(String(ch)) + ". Únicos: " + (p.unicos != null ? p.unicos : (j.chamados_processados || 0)) +
               " (tokens " + (p.tokens != null ? p.tokens : "—") + ", duplicatas na lista ignoradas: " + dup + "); " +
               (j.ok_count != null ? j.ok_count : 0) + " ok, " + (j.error_count != null ? j.error_count : 0) + " erro(s).";
             openModalFromData(j);
+            {% if softdesk_auto_enabled %}
             await runSyncCycle();
+            {% endif %}
           } catch (err) {
             dossieListaStatus.className = "small err";
             dossieListaStatus.textContent = String(err);
@@ -426,7 +442,9 @@
         });
       }
 
+      {% if softdesk_auto_enabled %}
       autoLoop();
+      {% endif %}
     })();
   </script>
 </body>

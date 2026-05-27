@@ -88,6 +88,7 @@ def sync_chamados_por_lista_dossie(
     *,
     delay_ms: int = 0,
     cliente_helpdesk_id: int | None = None,
+    cliente: str | int | None = None,
 ) -> dict[str, Any]:
     """
     Para cada código: ``fetch_dossie`` + ``sync_chamado_from_dossie``.
@@ -105,7 +106,7 @@ def sync_chamados_por_lista_dossie(
             results.append({"codigo": "", "ok": False, "detail": "Código vazio."})
             continue
         try:
-            dossie = fetch_dossie(cod)
+            dossie = fetch_dossie(cod, cliente=cliente)
             sync_result = sync_chamado_from_dossie(cod, dossie, cliente_helpdesk_id=cliente_helpdesk_id)
             ok = bool(sync_result.get("ok"))
             if ok:
