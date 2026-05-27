@@ -7,6 +7,7 @@ Se não existir linha com o ``codigo_helpdesk_api`` do dossiê, pode **criar** o
 ``email_externo_id`` com ``DOSSIE_SYNC_EMAIL_EXTERNO_ID`` ou valor sintético;
 ``email_registro_json`` com ``DOSSIE_SYNC_EMAIL_REGISTRO_JSON`` ou ``{}``;
 coluna de cliente com ``DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN`` / parâmetro ``cliente_helpdesk_id`` — ver ``core.settings``).
+Atualiza ``filial_id`` e ``subcliente_id`` quando resolvidos (dossiê + parse do título; ver ``filial_subcliente_sync``).
 
 O campo ``status`` do JSON é resolvido para o **id** da tabela de configuração de status
 (``CONVERSYS_STATUS_CHAMADO_CONFIG_TABLE``), casando com ``codigo_integracao``, e esse id
@@ -25,6 +26,7 @@ from django.db.utils import IntegrityError
 from django.utils import timezone
 
 from softdesk_sync.atividades_sync import persist_atividades_from_dossie
+from softdesk_sync.filial_subcliente_sync import resolve_filial_subcliente
 
 logger = logging.getLogger(__name__)
 
@@ -612,6 +614,26 @@ def sync_chamado_from_dossie(
                         tabela_validacao=ch_tbl or None,
                     )
 
+                fs_res = resolve_filial_subcliente(
+                    cursor=cursor,
+                    qn=qn,
+                    inner=inner,
+                    titulo=novo_titulo,
+                    cliente_helpdesk_id=cliente_helpdesk_id_norm,
+                )
+                novo_filial_id = fs_res.filial_id
+                novo_subcliente_id = fs_res.subcliente_id
+                extraction["filial_id"] = novo_filial_id
+                extraction["subcliente_id"] = novo_subcliente_id
+                extraction["filial_subcliente"] = fs_res.as_dict()
+                step(
+                    "6c_filial_subcliente",
+                    "Filial e subcliente (dossiê / título → FK no chamado)",
+                    filial_id=novo_filial_id,
+                    subcliente_id=novo_subcliente_id,
+                    **{k: v for k, v in fs_res.detail.items() if k != "dossie_hints"},
+                )
+
                 step(
                     "6_sql_select",
                     "SELECT no PostgreSQL (Conversys)",
@@ -621,7 +643,7 @@ def sync_chamado_from_dossie(
                     f"""
                     SELECT {qn("id")}, {qn("titulo")}, {qn("descricao")}, {qn(status_col)},
                            {qn("softdesk_id")}, {qn("integrado_softdesk")}, {qn("integracao_status")},
-                           {qn(chd_col)}
+                           {qn(chd_col)}, {qn("filial_id")}, {qn("subcliente_id")}
                     FROM {qn(chamado_tbl)}
                     WHERE {qn("codigo_helpdesk_api")} = %s
                     LIMIT 1
@@ -714,6 +736,8 @@ def sync_chamado_from_dossie(
                                 {qn("email_externo_id")},
                                 {qn("email_registro_json")},
                                 {qn(chd_col)},
+                                {qn("filial_id")},
+                                {qn("subcliente_id")},
                                 {qn("softdesk_id")},
                                 {qn("codigo_integracao")},
                                 {qn("integrado_softdesk")},
@@ -721,7 +745,7 @@ def sync_chamado_from_dossie(
                                 {qn("integracao_ultimo_erro")},
                                 {qn("criado_em")},
                                 {qn("atualizado_em")}
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             RETURNING {qn("id")}
                             """,
                             [
@@ -735,6 +759,8 @@ def sync_chamado_from_dossie(
                                 email_ext,
                                 email_reg_json,
                                 cliente_helpdesk_id_norm,
+                                novo_filial_id,
+                                novo_subcliente_id,
                                 sid_ins,
                                 ci_ins,
                                 True,
@@ -808,7 +834,7 @@ def sync_chamado_from_dossie(
                         detail="Chamado criado no banco (não existia linha com este codigo_helpdesk_api).",
                     )
 
-                cid, cur_titulo, cur_desc, cur_status, cur_sid, cur_integ, cur_int_stat, cur_chd = row
+                cid, cur_titulo, cur_desc, cur_status, cur_sid, cur_integ, cur_int_stat, cur_chd, cur_filial, cur_sub = row
                 cur_titulo = cur_titulo or ""
                 cur_desc = cur_desc or ""
                 cur_status = "" if cur_status is None else str(cur_status).strip()
@@ -822,6 +848,8 @@ def sync_chamado_from_dossie(
                     status_col: cur_status,
                     "softdesk_id": cur_sid,
                     chd_col: cur_chd,
+                    "filial_id": cur_filial,
+                    "subcliente_id": cur_sub,
                     "integrado_softdesk": cur_integ,
                     "integracao_status": cur_int_stat,
                 }
@@ -1006,6 +1034,42 @@ def sync_chamado_from_dossie(
                             "motivo": "cliente_helpdesk_id não informado na integração",
                         }
                     )
+
+                for fk_name, novo_fk, cur_fk in (
+                    ("filial_id", novo_filial_id, cur_filial),
+                    ("subcliente_id", novo_subcliente_id, cur_sub),
+                ):
+                    if novo_fk is None:
+                        comparisons.append(
+                            {
+                                "campo": fk_name,
+                                "valor_banco": cur_fk,
+                                "acao": "ignorar",
+                                "motivo": fs_res.detail.get(
+                                    "filial_lookup" if fk_name == "filial_id" else "subcliente_lookup",
+                                    "não resolvido no catálogo",
+                                ),
+                            }
+                        )
+                        continue
+                    cur_fk_norm = _coerce_int_id(cur_fk)
+                    aplicar = int(novo_fk) != cur_fk_norm
+                    cmp_field(
+                        fk_name,
+                        novo=novo_fk,
+                        atual=cur_fk,
+                        aplicar=aplicar,
+                        motivo_skip=None if aplicar else "igual ao banco",
+                    )
+                    if aplicar:
+                        updates.append(f"{qn(fk_name)} = %s")
+                        params.append(int(novo_fk))
+                        changed_fields.append(fk_name)
+                        add_hist(
+                            campo=fk_name,
+                            v_old="" if cur_fk is None else str(cur_fk),
+                            v_new=str(novo_fk),
+                        )
 
                 integ_aplicar = not cur_integ or cur_int_stat != "enviado"
                 comparisons.append(

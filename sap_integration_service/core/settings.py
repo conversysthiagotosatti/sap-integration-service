@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "softdesk_sync.apps.SoftdeskSyncConfig",
     "api.apps.ApiConfig",
     "monitoring.apps.MonitoringConfig",
+    "cloud.apps.CloudConfig",
 ]
 
 MIDDLEWARE = [
@@ -353,6 +354,16 @@ DOSSIE_SYNC_CLIENTE_HELPDESK_ID_COLUMN = os.environ.get(
 CONVERSYS_CLIENTE_HELPDESK_TABLE = os.environ.get(
     "CONVERSYS_CLIENTE_HELPDESK_TABLE", "helpdesk_clientehelpdesk"
 ).strip()
+CONVERSYS_FILIAL_TABLE = os.environ.get("CONVERSYS_FILIAL_TABLE", "helpdesk_filial").strip()
+CONVERSYS_SUBCLIENTE_TABLE = os.environ.get(
+    "CONVERSYS_SUBCLIENTE_TABLE", "clientes_subcliente"
+).strip()
+DOSSIE_SYNC_FILIAL_SUBCLIENTE_ENABLED = os.environ.get(
+    "DOSSIE_SYNC_FILIAL_SUBCLIENTE_ENABLED", "true"
+).lower() in ("1", "true", "yes")
+DOSSIE_SYNC_PARSE_TITULO_FILIAL = os.environ.get(
+    "DOSSIE_SYNC_PARSE_TITULO_FILIAL", "true"
+).lower() in ("1", "true", "yes")
 CONVERSYS_ATIVIDADE_TABLE = os.environ.get(
     "CONVERSYS_ATIVIDADE_TABLE", "helpdesk_atividadechamado"
 ).strip()
